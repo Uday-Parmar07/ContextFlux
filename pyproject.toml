@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "contextflux"
+version = "0.1.0.dev0"
+description = "Scaffold for a privacy-conscious LLM optimization gateway"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115,<1",
+    "httpx>=0.28,<1",
+    "pydantic>=2.8,<3",
+    "pydantic-settings>=2.4,<3",
+    "uvicorn>=0.30,<1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10", "ruff>=0.9,<1"]
+tokens = ["tiktoken>=0.8,<1"]
+ml = ["numpy>=1.26,<3", "scikit-learn>=1.5,<2"]
+redis = ["redis>=5,<9"]
+postgres = ["psycopg>=3.2,<4"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["contextflux", "contextflux.*"]
+namespaces = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-config --strict-markers --import-mode=importlib"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "D100", "D104"]

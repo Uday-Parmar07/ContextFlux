@@ -1,0 +1,8 @@
+# Phase 0 requires only the gateway. Bind to loopback for local development.
+services:
+  gateway:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      CONTEXTFLUX_ROUTING_MODE: ${CONTEXTFLUX_ROUTING_MODE:-strict}

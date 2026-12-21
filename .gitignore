@@ -1,0 +1,30 @@
+# Python environments, packaging and test outputs
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.coverage*
+htmlcov/
+
+# Local configuration and private data
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.log
+*.sqlite*
+.contextflux/
+benchmarks/results/
+
+# Editors, OS and future dashboard
+.vscode/
+.idea/
+.DS_Store
+node_modules/
+.next/

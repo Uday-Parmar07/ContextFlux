@@ -56,3 +56,10 @@ class ProviderUsage(BaseModel):
 
     input_tokens: int | None = Field(default=None, ge=0, strict=True)
     output_tokens: int | None = Field(default=None, ge=0, strict=True)
+    total_tokens: int | None = Field(default=None, ge=0, strict=True)
+    cached_input_tokens: int | None = Field(default=None, ge=0, strict=True)
+    cache_write_input_tokens: int | None = Field(default=None, ge=0, strict=True)
+    reasoning_tokens: int | None = Field(default=None, ge=0, strict=True)
+    codex_rollout_budget_units: float | None = Field(
+        default=None, ge=0, strict=True, allow_inf_nan=False
+    )

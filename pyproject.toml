@@ -4,24 +4,55 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "contextflux"
-version = "0.1.0.dev0"
-description = "Scaffold for a privacy-conscious LLM optimization gateway"
+version = "0.1.0a1"
+description = "Local Codex proxy and Python LLM gateway for verified context compression"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "ContextFlux contributors" }]
+keywords = ["codex", "llm", "context-compression", "proxy", "tokenization"]
 requires-python = ">=3.12"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS :: MacOS X",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
 dependencies = [
-    "fastapi>=0.115,<1",
+    "fastapi>=0.135.1,<1",
+    "starlette>=1.3.1,<2",
     "httpx>=0.28,<1",
     "pydantic>=2.8,<3",
-    "pydantic-settings>=2.4,<3",
+    "pydantic-settings>=2.14.2,<3",
     "uvicorn>=0.30,<1",
+    "tiktoken>=0.8,<1",
+    # Minimum patched versions of existing HTTP and settings dependencies.
+    "anyio>=4.14.2,<5",
+    "certifi>=2026.10.18",
+    "idna>=3.15",
+    "python-dotenv>=1.2.2",
 ]
 
+[project.scripts]
+contextflux = "contextflux.cli:main"
+
 [project.optional-dependencies]
-dev = ["pytest>=8,<10", "ruff>=0.9,<1"]
-tokens = ["tiktoken>=0.8,<1"]
+dev = ["pytest>=8,<10", "ruff>=0.15,<0.16", "setuptools>=77", "wheel>=0.46"]
+release = ["build>=1.2,<2", "twine>=6,<7", "pip-audit>=2.9,<3"]
+tokens = []  # Backward-compatible extra. The CLI includes Tiktoken by default.
+embeddings = ["sentence-transformers>=3.2,<6"]
 ml = ["numpy>=1.26,<3", "scikit-learn>=1.5,<2"]
 redis = ["redis>=5,<9"]
 postgres = ["psycopg>=3.2,<4"]
+
+[tool.setuptools]
+include-package-data = false
 
 [tool.setuptools.packages.find]
 where = ["src"]

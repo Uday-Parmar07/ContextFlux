@@ -1,0 +1,67 @@
+name: Alpha checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.12", "3.13", "3.14"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install developer and release tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e '.[dev,release]'
+          python -m pip check
+      - name: Lint and run offline regression suite
+        run: |
+          ruff check .
+          ruff format --check .
+          python -m pytest -q -rs
+      - name: Build wheel from sdist and inspect archives
+        run: |
+          python -m build
+          python -m twine check --strict dist/*
+          python scripts/check_dist.py
+      - name: Install outside the checkout
+        run: |
+          python -m venv "$RUNNER_TEMP/alpha"
+          source "$RUNNER_TEMP/alpha/bin/activate"
+          python -m pip install "$GITHUB_WORKSPACE"/dist/*.whl
+          cd "$RUNNER_TEMP"
+          python -m pip check
+          python -I -c "import contextflux.proxy, contextflux.providers.responses, tiktoken"
+          contextflux --version
+          contextflux --help
+          contextflux wrap codex --help
+          contextflux config show
+          contextflux stats --json
+          contextflux evaluate --candidate example --tasks 1
+          python -m pip freeze --exclude contextflux > "$RUNNER_TEMP/runtime.txt"
+      - name: Audit resolved runtime dependencies
+        run: python -m pip_audit --strict --disable-pip --no-deps -r "$RUNNER_TEMP/runtime.txt"
+      - name: Exercise pipx in an isolated directory
+        if: matrix.python == '3.12'
+        run: |
+          python -m pip install pipx
+          export PIPX_HOME="$RUNNER_TEMP/pipx-home"
+          export PIPX_BIN_DIR="$RUNNER_TEMP/pipx-bin"
+          cd "$RUNNER_TEMP"
+          python -m pipx install --python "$(command -v python)" "$GITHUB_WORKSPACE"/dist/*.whl
+          "$PIPX_BIN_DIR/contextflux" --version
+          "$PIPX_BIN_DIR/contextflux" evaluate --candidate example --tasks 1

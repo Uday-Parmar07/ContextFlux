@@ -9,6 +9,7 @@ class RoutingMode(StrEnum):
     """Strict pins the requested model for every attempt, including retries."""
 
     STRICT = "strict"
+    SHADOW = "shadow"
     BALANCED = "balanced"
     ECONOMY = "economy"
 

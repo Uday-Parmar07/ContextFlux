@@ -1,79 +1,195 @@
 # ContextFlux architecture
 
-## Running today
+## Package and CLI
 
-The installed package lives under `src/contextflux`. Uvicorn serves
-`contextflux.gateway.app:app`. FastAPI dispatches `GET /health` to an async
-handler that returns a Pydantic `HealthResponse` with HTTP 200 and
-`{"status":"ok"}`. OpenAPI and its documentation routes are disabled.
-The handler performs no network, disk, inference or storage checks.
-A successful response establishes process liveness only.
+The installable `contextflux` package includes Python APIs, the gateway,
+providers and console entry point. `contextflux wrap codex` launches the native
+Codex CLI with temporary custom provider settings for the OpenAI Responses
+protocol. A lifespan managed Uvicorn server binds to loopback. In API mode a
+random bearer authenticates the child. In [subscription mode](cli-codex.md)
+a separate session header protects the private listener. A request-scoped
+adapter sends native authentication only to fixed Codex routes. Mode selection
+is final before startup. The selected model and Codex arguments
+remain in control of Codex. Process-level `-c` settings select the proxy and
+leave existing model, approval and sandbox settings in effect.
+
+The gateway exposes `/v1/responses` alongside Chat Completions. The Responses
+adapter keeps the original request envelope and forwards bytes unchanged when
+optimization is not selected. It does not translate Responses items to Chat
+Completions. `core.tool_outputs` pairs native calls with results and
+recognizes [Codex output envelopes](native_tool_outputs.md). It exposes only
+validated JSON for whitespace reduction. Multimodal, reasoning, instruction,
+function-call, unknown and stateful protocol structures remain intact.
+Streaming forwards typed SSE frames and ends on a Responses terminal event.
+The configured protocol is HTTP and SSE. WebSockets are disabled.
+
+The [tokenizer registry](tokenizer_compatibility.md) separates installed model
+evidence from operator assertions. In Responses only, an opt-in policy can
+gate JSON minification on two independent vocabulary counts and byte savings.
+`Engine.responses_wire` serializes local decisions per scope, checks the
+candidate and replaces only the chosen output string spans before dispatch.
+`cache.prefix_tracking` stores keyed digests and decisions in process memory.
+Only reported usage can establish observed cached input.
 
 Phase 1 also exposes [local Python APIs](tokenization.md). Callers pass a
 model ID and optionally a registry to `get_tokenizer`. Its local measurements
 flow into `TokenAccounting`. The independent `ProviderUsage` schema represents
-reported usage. These APIs run outside the HTTP path. There is no inference
-endpoint, provider integration or optimization pipeline execution.
+reported usage. The gateway also uses these contracts for local optimization
+and cumulative usage across provider calls.
+
+The wrapper folds completed middleware observations into one bounded
+`SessionStats` object per child. Native Responses usage comes from the
+first terminal event. The optional summary and [statistics database](session_analytics.md)
+use the same totals. Only the aggregate reaches SQLite, once at shutdown.
+The statistics database is separate from the CCR payload store.
+
+Phase 2 adds [content detection](content_detection.md) as a separate local
+operation. `core.detector.detect_content` accepts a string and optional trusted
+hints. It returns the immutable `DetectionResult` defined alongside
+`ContentType` in `core.content_detection`. The detector neither calls the
+tokenizer nor imports compressors, model registries, storage or providers.
+Evidence contains structural markers and counts. No input excerpts are retained.
+The result describes the input. The engine checks policy and compressor validation
+separately before transforming it.
+
+Phase 3 exposes [JSON compression](json_compression.md) through explicit
+Python calls. The caller supplies a Phase 1 tokenizer to `JSONCompressor`.
+The compressor validates the entire document using its own limits. A
+Phase 2 classification is neither required nor accepted as proof of validity.
+The codec can also decode the versioned rows format without a tokenizer,
+provider or external store. Compression is independent of HTTP and routing.
+
+The compressor measures verified representations, including any decoding
+instructions, using the same tokenizer. Its `CompressionResult` contains
+`TokenAccounting` when measured and excludes payload text from ordinary
+serialization. Callers must keep the returned strategy alongside the content.
+Only a trusted `JSON_ROWS` strategy calls for decoding. A user-provided
+marker alone cannot establish provenance.
+
+Phase 4 implements [Compress-Cache-Retrieve (CCR)](context_recovery.md) as
+an explicit, async Python API. `RecoveryEngine` defaults to a private
+`InMemoryContextStore`. An operator can supply a `SQLiteContextStore` for
+local persistence. Both satisfy the `ContextStore` protocol. The caller
+authenticates the tenant and conversation. The store checks that scope on
+every record operation. Recovery requires an exact random reference, a live
+committed record, an allowed byte count and a matching SHA-256 digest.
+The lossless compressor never stores context. Only explicit scoped HTTP retrieval
+or a validated gateway-owned tool call can retrieve stored context over HTTP.
+
+Phase 5 adds [recoverable JSON and log subsets](lossy_compression.md).
+The async `StatisticalJSONCompressor` and `LogCompressor` share a policy and
+a publication path. They first evaluate full content. Only an explicit
+`recoverable_lossy` request with trusted scope can reach selection.
+The JSON analyzer scores flat records and reuses exact codec slices. The log
+parser identifies events and consecutive runs. Each builds an ordered plan
+with mandatory positions and separate soft scores. The shared path budgets
+the envelope, reserves the original, measures the issued reference in place,
+commits and verifies exact recovery. Failed publication returns the original.
+Only explicit attribute access exposes the output or reference in normal use.
+
+Phase 6 adds [local relevance](relevance.md) through the synchronous
+`RelevanceScorer` contract. Its request-local scores and optional normalized
+vectors feed statistical JSON ranking or [RAG selection](rag_optimization.md).
+The latter validates complete typed passages, protects literal evidence,
+groups equivalent text with source attribution, and chooses whole passages
+using MMR. Both paths use the Phase 5 async publication checks, including
+the actual scoped reference and recovery verification. Only an explicit
+local backend loads pretrained weights. The gateway has no model startup work.
 
 ## Boundaries
 
 | Package | Responsibility and dependency boundary |
 | --- | --- |
-| `core` | Own shared schemas, policy defaults and local tokenization. Pipeline orchestration and content detection remain planned. |
-| `compressors` | Implement the `Compressor` contract for JSON, logs, code, text and RAG passages. Semantic deduplication can span passages. |
-| `relevance` | Score passages against a query using BM25, embeddings or a hybrid. Keep ML imports isolated to the methods that use them. |
-| `retrieval` | Use `ContextStore` to associate originals with opaque, caller-scoped references. Recover omitted content locally. |
+| `core` | Own shared schemas, policy defaults, local tokenization and independent content detection. Orchestrate eligible content through `Engine`. |
+| `compressors` | Own the result contract, lossless JSON codec, subset policies, statistical scoring, log and RAG selection, deduplication and scoped CCR publication. |
+| `relevance` | Score passages using BM25, optional embeddings, weighted fusion or RRF. Allocate candidates with MMR. Keep ML imports isolated to the methods that use them. |
+| `retrieval` | Admit complete originals under global budgets, enforce scoped access and TTL, and recover exact UTF-8 text locally. |
 | `cache` | Separate local reuse of compressed results from tracking provider prompt prefixes and reported cache hits. |
-| `routing` | Store caller-supplied model metadata. Complexity estimation, policy, selection and escalation remain planned. |
+| `routing` | Reuse model metadata for bounded task classification and advisory selection. No escalation or dispatch authority. |
 | `providers` | Implement `Provider` for OpenAI, Anthropic and Gemini. Handle credentials, wire formats and transport within each adapter. |
 | `gateway` | Own HTTP validation, middleware, request normalization and output checks. Keep selection and compression logic outside handlers. |
-| `metrics` | Compare token counts without retaining content. Cost, latency and quality metrics remain planned. |
+| `metrics` | Separate measured usage, estimates, configured price estimates and latency. Answer quality remains unevaluated. |
 
 Shared schemas depend on Pydantic and the standard library. Configuration may
 import these schemas. Other packages can import the shared contracts without
-importing the application. The future gateway will assemble concrete components
-for the pipeline. Keep package initializers free of registration or startup
+importing the application. The FastAPI lifespan assembles the registry-backed engine,
+scoped store, recovery engine and providers sharing one HTTPX client. Keep package initializers free of registration or startup
 side effects. Tests and benchmarks sit outside the distributed package.
 
-## Planned inference flow
+## Phase 7 inference flow
 
-1. The gateway validates a request, resolves the caller's allowed scope and
-   captures the requested model and policy. An explicit request mode takes
-   precedence over a configured default. The current schemas default to strict.
-2. The pipeline detects content types and measures the original input.
-   Routing filters by policy and capabilities, including required tools,
-   context size and output format. A candidate determines the token budget.
-3. Identify reusable provider prefixes before changing context. Preserve
-   stable instructions. Rank relevant passages and compress eligible sections.
-   Isolate cached results by caller, content, model, policy and compressor version.
-4. For reversible operations, save originals locally before discarding detail.
-   If storage fails, keep the original or return a clear error. Recheck the
-   assembled prompt against the selected model's budget.
-5. The adapter submits the authorized request. Validation checks the answer.
-   If information is missing, recover context within the caller's scope.
-   Bound retries by time and cost, and recheck policy on every attempt.
-6. Return the validated answer or an explicit failure. Record actual usage
-   separately from estimates. Count every attempt, including escalation.
+1. [Middleware](security.md) authenticates the bearer key, derives scope,
+   bounds concurrency and JSON intake, and watches for disconnects. Typed
+   protocols reject unsupported features before dispatch.
+2. [The gateway](gateway.md) checks the requested ID against the operator's
+   catalog. Each [provider](providers.md) has an explicit endpoint. Native
+   Anthropic and Gemini text stay in their own schemas with heuristic estimates.
+3. For Chat Completions, `core.engine.Engine` measures the original request,
+   detects complete eligible tool results and invokes the lossless or authorized
+   subset compressor. It preserves the rest of the conversation and measures
+   the serialized candidate with any gateway tool definition and references.
+   Standalone compression uses the same engine without upstream credentials.
+4. The provider adapter sends a bounded request with operator credentials.
+   Streaming forwards framed events with cancellation and lossless-only
+   optimization. For non-streaming calls the gateway can consume one internal
+   retrieval call per turn for a reference it just issued. It checks the
+   scoped original, continuation history and budgets before dispatching again.
+5. Return the final native response, or a sanitized error. Preserve client tool
+   calls. Report usage across calls separately from local estimates. Access
+   to original content remains subject to scope, integrity and expiration.
 
 ## Routing contracts
 
-| Mode | Required behavior once routing is implemented |
+The [shadow evaluation](shadow_routing.md) observes the original user intent and
+request size separately from optimization. For subscriptions it intersects
+the authenticated catalog with any operator allowlist. The decision goes to
+metrics only. Inference and recovery continue using the selected model.
+
+For a fresh, explicitly independent Codex task, the supervisor runs the same
+classifier on the positional prompt before launch. A wrapper-local keyed
+digest checks that the first request carries the same prompt. A hypothetical
+fresh launch uses the full startup estimate for capacity and preserves the
+active request's protection result in diagnostics. Neither the digest nor
+the prompt enters routing telemetry.
+
+The [catalog validator](catalog.md) receives the decoded subscription
+response from the existing transport. It publishes only sanitized metadata
+from the most recent generation in the current wrapper. The local
+discovery-only CLI disables inference endpoints. Inventory output requires
+an explicit command or flag. Session statistics store fixed labels and
+counts from the guard and candidate checks.
+
+The registry stores separate projections for advertised capabilities,
+operator policy and [experiments](model_profiles.md). Only an explicit
+operator tier can rank a model. The manual comparison command creates
+fresh strict-mode listeners with a trial guard. Its private report uses
+the existing provider usage metrics and a separate registry of results.
+The [opt-in evidence policy](empirical_routing.md) validates one numerical
+snapshot offline. At the first eligible native request it attaches scoped
+experiments to a separate view of authenticated profiles. It can rank or
+reject already compatible candidates. It has no path to dispatch or access grants.
+
+| Mode | Behavior |
 | --- | --- |
 | `strict` (default) | Keep the exact user-selected model for the initial request, retries and recovery. Fail explicitly if it cannot serve the request. |
-| `balanced` | Weigh quality, latency and cost among capable models. Permit policy-approved escalation after validation. |
-| `economy` | Prefer the lowest expected cost among capable models while retaining validation and budget limits. |
+| `shadow` | Evaluate compatible alternatives, record a recommendation or abstention and keep dispatch pinned. |
+| `balanced`, `economy` | Reserved configuration values. Both retain strict dispatch. |
 
-`InferenceRequest` is frozen so the original model remains available for
-comparison. The schema alone cannot enforce future provider behavior.
-Add tests for actual model selection, retries and failure paths when those
-components arrive.
+The provider-neutral `InferenceRequest` remains available to library callers.
+HTTP adapters preserve their own protocol shapes. Phase 7 always dispatches
+the registered model unchanged.
 
 ## Privacy and measurement
 
+The CLI loads a fixed set of non-secret preferences from the user's home
+directory for Codex wrapping. It resolves environment and flag overrides
+before creating the private listener. The standalone HTTP service, native
+discovery command and comparison harness do not inherit saved preferences.
+See [CLI setup](cli-codex.md#wrapper-preferences) and [release checks](release.md).
+
 The service emits no application request logs. The documented Uvicorn commands
-disable access logs. `SecretStr` masks prompt and output values in standard
-representations. It provides no encryption. Future adapters should unwrap text
-only at authorized boundaries. Never record request bodies, raw validation
+disable access logs. `SecretStr` masks configured credentials. It provides no
+encryption. Wire objects can include sensitive content. Never record request bodies, raw validation
 errors, provider response bodies, API keys or credentials in telemetry.
 
 Require authorization, retention limits and deletion for stored context and

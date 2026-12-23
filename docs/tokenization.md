@@ -16,7 +16,7 @@ Both have two tokens. These IDs are specific to their vocabularies.
 
 ## Setup and offline use
 
-Install the optional backend with `.venv/bin/python -m pip install -e '.[tokens]'`.
+Tiktoken is part of the core install. The historical empty `tokens` extra remains for compatibility.
 The first use of a known encoding may download public vocabulary files.
 Tiktoken receives the vocabulary name for loading. The text stays local.
 No API key is required.
@@ -37,18 +37,19 @@ synthetic byte ranks directly to the Tiktoken engine.
 ## Resolution and precision
 
 `core.tokenizer.get_tokenizer(model_id, registry=...)` returns a reusable
-`Tokenizer`. The resolver caches up to 128 instances by model ID, provider
-and configured encoding. Prompts, generated token lists and measurements
+`Tokenizer`. The resolver caches up to 128 instances by model ID, resolved
+encoding and confidence category. Prompts, generated token lists and measurements
 are never cache keys. Different registries can use the same alias safely
 when their provider or encoding differs.
 
 1. Explicit provider metadata takes precedence. Only OpenAI uses Tiktoken
    in this implementation. Anthropic, Gemini and other registered providers
    always use the heuristic, even if an OpenAI encoding is configured.
-2. For OpenAI, a registered `tokenizer_id` selects the encoding. Otherwise
-   Tiktoken looks up the model name, including supported version prefixes.
-   Unregistered IDs also use this lookup. Prefix matches cannot establish that
-   a deployment exists. Register custom aliases with the correct provider.
+2. For OpenAI, the [compatibility registry](tokenizer_compatibility.md) checks
+   exact Tiktoken model entries and individually reviewed snapshots. It
+   ignores model-name prefix guesses. A configured `tokenizer_id` or
+   `tokenizer_alias` cannot override a conflicting verified mapping. Unverified
+   assignments can measure text but cannot authorize strict gateway optimization.
 3. An unknown model, unsupported encoding or missing Tiktoken installation
    returns a `HeuristicTokenizer` with a `reason`. Its estimate is the UTF-8
    byte length divided by four and rounded up. Empty text counts as zero.
@@ -111,6 +112,7 @@ registry.register(ModelMetadata(
     model_id="example-deployment",
     provider="openai",
     tokenizer_id="cl100k_base",
+    tokenizer_provenance="Example operator deployment manifest",
     capabilities={"text"},
 ))
 tokenizer = get_tokenizer("example-deployment", registry=registry)
@@ -150,4 +152,4 @@ difference remains available even when A is positive.
 
 `TokenAccounting` requires the same model, tokenizer and measurement kind
 on both sides. `ProviderUsage` holds separately reported input and output
-totals. Never populate it with local counts. No provider integration exists.
+totals. Never populate it with local counts. The [gateway](gateway.md) aggregates reported usage across calls, preserving missing values.

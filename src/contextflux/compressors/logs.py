@@ -1,1 +1,1 @@
-"""Reserve compression of repeated log entries and stack traces."""
+"""Log selection lives in contextflux.compressors.log_compressor."""

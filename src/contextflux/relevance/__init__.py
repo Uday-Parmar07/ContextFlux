@@ -1,1 +1,1 @@
-"""Planned scoring of context against a query."""
+"""Bounded local lexical, semantic and diversity scoring."""

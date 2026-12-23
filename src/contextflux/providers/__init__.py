@@ -1,1 +1,1 @@
-"""Neutral provider contract and planned vendor adapters."""
+"""Local protocol adapters for explicitly configured inference endpoints."""

@@ -1,1 +1,1 @@
-"""Reserve detection and removal of semantically redundant passages."""
+"""Near-duplicate analysis is implemented in contextflux.compressors.deduplication."""

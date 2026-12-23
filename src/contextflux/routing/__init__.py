@@ -1,1 +1,1 @@
-"""Planned model selection, policy enforcement and escalation."""
+"""Model metadata and advisory-only shadow evaluation. Dispatch remains pinned."""

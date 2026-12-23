@@ -1,13 +1,13 @@
-# Build a minimal, non-root health service with no optional integrations.
+# Non-root gateway with local token counting and no baked-in credentials.
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
 WORKDIR /app
-COPY pyproject.toml README.md ./
+COPY pyproject.toml README.md LICENSE ./
 COPY src/contextflux/ ./src/contextflux/
-RUN python -m pip install --no-cache-dir . \
+RUN python -m pip install --no-cache-dir '.[tokens]' \
     && useradd --system --no-create-home --uid 10001 contextflux
 
 USER contextflux

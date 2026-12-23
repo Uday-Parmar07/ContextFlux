@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from contextflux.core.compatibility import TokenizerRegistry
+
 if TYPE_CHECKING:
     from tiktoken import Encoding
 
@@ -77,6 +79,7 @@ class TiktokenTokenizer(Tokenizer):
     """Use a resolved Tiktoken vocabulary for exact, standalone text counts."""
 
     encoding: Encoding
+    confidence: Literal["verified", "configured", "injected"] = "injected"
 
     @property
     def tokenizer_id(self) -> str:
@@ -124,39 +127,25 @@ def get_tokenizer(model_id: str, *, registry: ModelRegistry | None = None) -> To
     """Resolve registered metadata first, then Tiktoken's model-name mapping."""
     if not model_id.strip():
         raise ValueError("Model ID must not be blank")
-    metadata = registry.get(model_id) if registry is not None else None
-    return _resolve(
-        model_id,
-        metadata.provider.casefold() if metadata else None,
-        metadata.tokenizer_id if metadata else None,
-    )
-
-
-@lru_cache(maxsize=128)
-def _resolve(model_id: str, provider: str | None, tokenizer_id: str | None) -> Tokenizer:
-    """Cache by effective configuration, never by prompt or mutable registry."""
-    if provider is not None and provider != "openai":
-        return HeuristicTokenizer(model_id, "No native tokenizer for this provider")
-
     try:
-        import tiktoken
-        from tiktoken.model import encoding_name_for_model
+        capability = TokenizerRegistry(registry).inspect(model_id)
     except ModuleNotFoundError as exc:
         if exc.name != "tiktoken":
             raise
         return HeuristicTokenizer(model_id, "Tiktoken unavailable. Install contextflux[tokens]")
+    if not capability.encoding:
+        return HeuristicTokenizer(model_id, capability.provenance)
+    return _resolve(model_id, capability.encoding, capability.confidence)
 
-    if tokenizer_id is None:
-        try:
-            tokenizer_id = encoding_name_for_model(model_id)
-        except KeyError:
-            return HeuristicTokenizer(model_id, "Unknown model")
-    if tokenizer_id not in tiktoken.list_encoding_names():
-        return HeuristicTokenizer(model_id, "Unsupported encoding")
+
+@lru_cache(maxsize=128)
+def _resolve(model_id: str, tokenizer_id: str, confidence: str) -> Tokenizer:
+    """Cache by effective configuration, never by prompt or mutable registry."""
+    import tiktoken
 
     # A failed vocabulary load must not silently downgrade a known encoding.
     try:
         encoding = tiktoken.get_encoding(tokenizer_id)
     except (OSError, ValueError) as exc:
         raise RuntimeError("Could not load Tiktoken vocabulary. Check TIKTOKEN_CACHE_DIR") from exc
-    return TiktokenTokenizer(model_id, encoding)
+    return TiktokenTokenizer(model_id, encoding, confidence)

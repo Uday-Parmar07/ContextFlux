@@ -1,1 +1,1 @@
-"""Coordinate future optimization stages and their input and output contracts."""
+"""The Phase 7 optimization entry point is contextflux.core.engine.Engine."""

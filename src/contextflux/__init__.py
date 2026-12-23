@@ -1,1 +1,1 @@
-"""ContextFlux, a scaffold for an LLM optimization gateway."""
+"""ContextFlux optimization library, local proxy and CLI."""

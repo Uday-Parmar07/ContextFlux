@@ -1,1 +1,1 @@
-"""Reserve compression of retrieved passages while preserving source references."""
+"""RAG compression is implemented in contextflux.compressors.rag_compressor."""

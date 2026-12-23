@@ -19,8 +19,13 @@ htmlcov/
 *.key
 *.log
 *.sqlite*
+*.db
+*.db-*
 .contextflux/
 benchmarks/results/
+comparison.json
+evidence.json
+.pipx/
 
 # Editors, OS and future dashboard
 .vscode/
@@ -28,3 +33,6 @@ benchmarks/results/
 .DS_Store
 node_modules/
 .next/
+
+# Release virtual environments
+/.venv-release/

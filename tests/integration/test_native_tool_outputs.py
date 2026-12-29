@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from contextflux.compressors.terminal_log_runs import MARKER, expand_terminal_log_runs
 from contextflux.core.compatibility import TokenizerRegistry
 from contextflux.core.config import Settings
 from contextflux.gateway.app import create_app
@@ -20,6 +21,10 @@ ROWS = [{"name": "private-🎯", "n": i} for i in range(60)]
 DATA = json.dumps(ROWS, ensure_ascii=False, indent=2)
 COMPACT = json.dumps(ROWS, ensure_ascii=False, separators=(",", ":"))
 EVENT = b'data: {"type":"response.completed","response":{"status":"completed"}}\n\n'
+
+
+def fenced(text):
+    return "\x60\x60\x60json\n" + text + "\n\x60\x60\x60"
 
 
 def pair(custom, text, identifier):
@@ -61,7 +66,9 @@ def wire(items, **extra):
 
 
 @asynccontextmanager
-async def gateway(monkeypatch, diagnostics=True, disagree=False, tokenizer=None):
+async def gateway(
+    monkeypatch, diagnostics=True, disagree=False, tokenizer=None, terminal_logs=False
+):
     def proxies():
         return (
             SimpleNamespace(name="o200k_base", encode_ordinary=str.encode),
@@ -83,6 +90,7 @@ async def gateway(monkeypatch, diagnostics=True, disagree=False, tokenizer=None)
         gemini_api_key=None,
         responses_optimize=True,
         tokenizer_policy="conservative-estimate",
+        responses_log_runs=terminal_logs,
     )
 
     def upstream(request):
@@ -114,16 +122,18 @@ async def gateway(monkeypatch, diagnostics=True, disagree=False, tokenizer=None)
         ) as client,
     ):
 
-        async def submit(data, thread="one"):
+        async def submit(data, thread="one", **headers):
             response = await client.post(
-                "/v1/responses", content=data, headers={"thread-id": thread}
+                "/v1/responses", content=data, headers={"thread-id": thread, **headers}
             )
             assert response.content == EVENT
-            metric = seen.pop()
+            (metric,), (forwarded,) = seen, sent
+            seen.clear()
+            sent.clear()
             event = transport_event(metric, passthrough=False)
             assert all(s not in json.dumps(event) for s in ("private", token, session, "Chunk ID"))
             assert "tool_diagnostics" not in metric.model_dump()
-            return sent.pop(), metric, event.get("tool_outputs")
+            return forwarded, metric, event.get("tool_outputs")
 
         yield submit
 
@@ -191,3 +201,248 @@ async def test_diagnostics_are_optional_and_state_is_protected(monkeypatch):
         sent, metric, report = await send(raw)
         assert sent == raw and report["rejected"] == {"stateful": 1}
         assert (await send(wire(pair(True, DATA, "a"))))[1].skip_reason == "cache_prefix"
+
+
+async def test_code_mode_truncation_can_arrive_as_a_merged_text_block(monkeypatch):
+    # Codex 0.168.0 formats a truncated text-only script as one text item,
+    # then prepends the script status item.
+    text = (
+        "Warning: truncated output (original token count: 82)\n"
+        "Total output lines: 9\n\n"
+        "private\n[ …12 tokens truncated… ]"
+    )
+    raw = wire(pair(True, text, "a"))
+    async with gateway(monkeypatch) as send:
+        forwarded, metrics, report = await send(raw)
+        assert forwarded == raw and metrics.skip_reason == "truncated_output"
+        assert report["formats"] == {"code_mode": 1}
+        assert report["representations"] == {"text_items": 1}
+        assert report["block_types"] == {"input_text": 2}
+        assert report["json_candidate_count"] == 0
+        assert report["payload_completeness"] == {"marked_truncated": 1}
+        assert report["truncation"] == {"warning": 1, "line_count": 1, "omission": 1}
+
+
+async def test_native_metadata_veto_still_reports_the_visible_envelope(monkeypatch):
+    items = pair(True, DATA, "a")
+    items[-1]["internal_chat_message_metadata_passthrough"] = {"turn_id": "private-fixture"}
+    raw = wire(items)
+    async with gateway(monkeypatch) as send:
+        forwarded, metrics, report = await send(raw)
+        assert forwarded == raw and metrics.skip_reason == "unsupported_output_metadata"
+        assert report["envelope_headers"] == {"code_mode": 1}
+        assert report["formats"] == {"unrecognized": 1}
+        assert report["json_candidate_count"] == 0
+        assert report["payload_completeness"] == {}
+
+
+def _canonical_log_wire(items, **extra):
+    from contextflux.providers.base import encode
+
+    return encode(json.loads(wire(items, **extra)))
+
+
+async def test_terminal_runs_replay_their_verified_upstream_prefix(monkeypatch):
+    from benchmarks.terminal_log_runs import BUILD, TESTS
+
+    first = pair(False, BUILD, "a")
+    raw = _canonical_log_wire(first)
+    async with gateway(monkeypatch, terminal_logs=True) as send:
+        sent, metrics, report = await send(raw)
+        assert metrics.strategies == ["terminal_log_runs"] and len(sent) < len(raw)
+        assert metrics.calls == 1 and metrics.retrieval_calls == metrics.retrieval_ms == 0
+        assert report["decisions"]["log_run_candidates"] == 1
+        old = json.loads(raw)["input"][-1]["output"]
+        new = json.loads(sent)["input"][-1]["output"]
+        header, _, folded = new.partition("\nOutput:\n")
+        assert old.startswith(header + "\nOutput:\n")
+        assert expand_terminal_log_runs(folded) == BUILD + "\n"
+        assert (await send(raw))[0] == sent
+        later = _canonical_log_wire(
+            first
+            + [{"role": "user", "content": "Inspect the test cause."}]
+            + pair(False, TESTS, "b")
+        )
+        forwarded, metrics, _ = await send(later)
+        assert metrics.cache_replayed == 1 and metrics.strategies == ["terminal_log_runs"]
+        assert metrics.calls == 1 and metrics.retrieval_calls == metrics.retrieval_ms == 0
+        previous = json.loads(sent)["input"]
+        assert json.loads(forwarded)["input"][: len(previous)] == previous
+        assert (await send(later))[0] == forwarded
+        isolated, metrics, _ = await send(later, thread="isolated")
+        assert metrics.cache_replayed == 0 and json.loads(isolated)["input"][3]["output"] == old
+        altered = later.replace(b"linker artifact missing", b"linker library missing")
+        assert altered != later
+        changed, metrics, _ = await send(altered)
+        assert changed == altered and metrics.cache_replayed == 0
+        assert metrics.skip_reason == "cache_prefix"
+        changed_request = _canonical_log_wire(first, prompt_cache_key="private-changed")
+        changed, metrics, _ = await send(changed_request)
+        assert changed == changed_request and metrics.skip_reason == "cache_prefix"
+    async with gateway(monkeypatch, terminal_logs=True) as another_session:
+        isolated, metrics, _ = await another_session(later)
+        assert metrics.cache_replayed == 0 and json.loads(isolated)["input"][3]["output"] == old
+
+
+@pytest.mark.parametrize(
+    "control",
+    [
+        "default",
+        "mixed",
+        "noncanonical",
+        "truncated",
+        "formatting",
+        "signed",
+        "stateful",
+        "code_mode",
+        "repeat_marker",
+        "nonzero_exit",
+    ],
+)
+async def test_experimental_terminal_guards(monkeypatch, control):
+    from benchmarks.terminal_log_runs import BUILD
+
+    text = BUILD
+    if control == "truncated":
+        text = "Warning: truncated output\n" + BUILD
+    if control == "mixed":
+        text = "private unknown text\n" + BUILD
+    if control == "repeat_marker":
+        text = (
+            "Compiling engine.core v1.2.3\n"
+            + MARKER
+            + " previous line repeated 3 more times]\n"
+            + BUILD
+        )
+    items = pair(control == "code_mode", text, "a")
+    if control == "nonzero_exit":
+        items[-1]["output"] = items[-1]["output"].replace(
+            "Process exited with code 0", "Process exited with code 1"
+        )
+    extra = {}
+    if control == "formatting":
+        items.insert(0, {"role": "user", "content": "Preserve the original whitespace."})
+    if control == "signed":
+        items[-1]["signature"] = "private"
+    if control == "stateful":
+        extra["previous_response_id"] = "private"
+    raw = wire(items, **extra) if control == "noncanonical" else _canonical_log_wire(items, **extra)
+    async with gateway(monkeypatch, terminal_logs=control != "default") as send:
+        sent, metrics, _ = await send(raw)
+        assert sent == raw and not metrics.strategies
+        assert metrics.calls == 1 and metrics.retrieval_calls == metrics.retrieval_ms == 0
+
+
+@pytest.mark.parametrize("custom", [False, True])
+async def test_framed_json_preserves_metadata_and_verifies_forwarded_prefix(monkeypatch, custom):
+    # These spellings are independent expected wire values, including duplicate
+    # escape forms: the key is escaped in JSON and further escaped on the wire.
+    row = r'{ "\u006e" : 1.2500e+04, "private" : "雪  \" \u0041 []", "flag": true }'
+    compact_row = r'{"\u006e":1.2500e+04,"private":"雪  \" \u0041 []","flag":true}'
+    data = "[\n" + ",\n".join([row] * 40) + "\n]"
+    expected = "[" + ",".join([compact_row] * 40) + "]"
+    first = pair(custom, fenced(data), "a")
+    transformed = pair(custom, fenced(expected), "a")
+    raw = wire(first)
+    async with gateway(monkeypatch) as send:
+        forwarded, metric, report = await send(raw)
+        assert forwarded == wire(transformed)
+        assert metric.optimization_eligible and metric.strategies == ["json_minify"]
+        assert (
+            report["decisions"]["json_candidates"]
+            == report["decisions"]["framed_json_candidates"]
+            == 1
+        )
+        assert report["payload_sizes"] == report["candidate_sizes"] == {"128_to_65536": 1}
+        assert report["payload_shapes"] == {"fenced_json": 1}
+        assert (await send(raw))[0] == forwarded
+        later = [
+            {"role": "user", "content": "Return the count only."},
+            *pair(custom, fenced(data), "b"),
+        ]
+        after, metric, _ = await send(wire(first + later))
+        assert metric.cache_replayed == 1
+        assert after == wire(transformed + [later[0], *pair(custom, fenced(expected), "b")])
+        assert json.loads(after)["input"][:4] == json.loads(forwarded)["input"]
+        isolated, metric, _ = await send(wire(first + later), thread="isolated")
+        assert isolated == wire(first + [later[0], *pair(custom, fenced(expected), "b")])
+        assert metric.cache_replayed == 0
+
+
+@pytest.mark.parametrize("change", ["call", "result", "envelope", "prefix"])
+async def test_replay_requires_original_call_and_prefix(monkeypatch, change):
+    original = wire(pair(False, fenced(DATA), "a"))
+    changed = json.loads(original)
+    if change == "call":
+        changed["input"][-2]["arguments"] = '{"cmd":"another --json"}'
+    elif change == "result":
+        changed["input"][-1]["output"] += "\n"
+    elif change == "envelope":
+        changed["prompt_cache_key"] = "private-other"
+    else:
+        changed["input"].insert(0, {"role": "user", "content": "private-other"})
+    changed["input"].extend(pair(False, fenced(DATA), "b"))
+    changed_raw = json.dumps(changed, indent=3).encode()
+    async with gateway(monkeypatch) as send:
+        assert (await send(original))[0] != original
+        forwarded, metric, report = await send(changed_raw)
+        assert forwarded == changed_raw
+        assert metric.cache_replayed == 0 and metric.skip_reason == "cache_prefix"
+        assert report["rejected"] == {"changed_prefix": 1}
+
+
+@pytest.mark.parametrize(
+    "text, reason, shape",
+    [
+        ("private\n" + fenced(DATA), "mixed_text", "text_before_json_like"),
+        (fenced(DATA) + "\nprivate", "ambiguous_json_frame", "unclosed_or_mixed_json_frame"),
+        (fenced(DATA) + "\n" + fenced(DATA), "invalid_json", "text_after_json_value"),
+        (fenced(DATA[:-1]), "invalid_json", "fenced_json"),
+        (fenced(DATA)[:-3], "ambiguous_json_frame", "unclosed_or_mixed_json_frame"),
+        (fenced(DATA + "\n... 100 bytes omitted ..."), "truncated_output", "truncated"),
+        (fenced(r'{"key":1, "\u006bey":2}'), "duplicate_keys", "fenced_json"),
+        (fenced('{"signature":"private"}'), "integrity_protected", "fenced_json"),
+    ],
+)
+async def test_mixed_unverified_or_incomplete_frames_are_untouched(
+    monkeypatch, text, reason, shape
+):
+    raw = wire(pair(False, text, "a"))
+    async with gateway(monkeypatch) as send:
+        sent, metric, report = await send(raw)
+        assert sent == raw and metric.skip_reason == reason and not metric.optimization_eligible
+        assert report["rejected"] == {reason: 1}
+        assert report["payload_shapes"][shape] == 1
+        assert report["decisions"]["json_candidates"] == 0
+
+
+@pytest.mark.parametrize("protection", ["instruction", "signed_header", "signed_output", "unknown"])
+async def test_protected_native_framing_is_unchanged(monkeypatch, protection):
+    items = pair(True, fenced(DATA), "a")
+    headers = {}
+    if protection == "instruction":
+        items.insert(
+            0,
+            {
+                "type": "message",
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": "Return the tool output verbatim."},
+                ],
+            },
+        )
+        expected = "format_sensitive_instruction"
+    elif protection == "signed_header":
+        headers["content-digest"] = "private"
+        expected = "integrity_protected"
+    elif protection == "signed_output":
+        items[-1]["output"][-1]["signature"] = "private"
+        expected = "integrity_protected"
+    else:
+        items[-1]["output"][-1]["unknown_extension"] = "private"
+        expected = "unsupported_output_metadata"
+    raw = wire(items)
+    async with gateway(monkeypatch) as send:
+        forwarded, metric, report = await send(raw, **headers)
+        assert forwarded == raw and metric.skip_reason == expected
+        assert report["rejected"] == {expected: 1}

@@ -145,3 +145,41 @@ def test_no_tools_and_unknown_item_type_are_sanitized():
     assert analyze(items, proxy=True, report=report) == ({}, "no_tool_outputs")
     assert report.items == {"other": 2, "message": 1}
     assert "private" not in report.model_dump_json()
+
+
+def test_native_startup_tool_namespace_is_detected_as_a_definition():
+    # The installed 0.168.0 prompt-input probe showed these startup item shapes.
+    items = [
+        {
+            "type": "additional_tools",
+            "id": "fixture-definition",
+            "role": "developer",
+            "tools": [
+                {
+                    "type": "namespace",
+                    "name": "functions",
+                    "tools": [
+                        {"type": "custom", "name": "exec"},
+                    ],
+                }
+            ],
+        },
+        *[
+            {
+                "type": "message",
+                "role": role,
+                "id": f"fixture-{i}",
+                "internal_chat_message_metadata_passthrough": {"turn_id": "private-fixture"},
+                "content": [{"type": "input_text", "text": "private fixture"}],
+            }
+            for i, role in enumerate(["developer"] * 4 + ["user"] * 2)
+        ],
+    ]
+    report = ToolDiagnostics()
+    describe(items, report)
+    assert analyze(items, proxy=True, report=report) == ({}, "no_tool_outputs")
+    assert report.detection_performed and report.json_candidate_count == 0
+    assert report.items == {"additional_tools": 1, "message": 6}
+    assert report.decisions["output_items"] == 0
+    output = report.model_dump_json()
+    assert all(text not in output for text in ("fixture", "functions", "turn_id"))

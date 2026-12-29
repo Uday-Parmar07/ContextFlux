@@ -60,20 +60,45 @@ def parser() -> argparse.ArgumentParser:
     evaluate = commands.add_parser(
         "evaluate",
         allow_abbrev=False,
-        help="Preview or explicitly run a paired native Codex comparison",
-        description="Offline preview by default. --run-subscription consumes real ChatGPT "
-        "subscription usage, up to three inference requests per model per task.",
+        help="Run offline workloads or explicitly compare native Codex execution",
+        description="Offline by default. --optimization-pair measures passthrough against "
+        "optimized context. --run-subscription authorizes bounded live ChatGPT usage.",
     )
     evaluate.add_argument("--baseline", default="gpt-6.3-astra", help="Default gpt-6.3-astra")
     evaluate.add_argument(
         "--candidate",
         action="append",
-        required=True,
-        help="Explicit native model ID. Repeat for up to three alternatives.",
+        help="Existing model-comparison candidate. Repeat for up to three alternatives.",
+    )
+    evaluate.add_argument(
+        "--optimization-pair",
+        action="store_true",
+        help="Compare passthrough and optimized ContextFlux requests for one fixed model",
+    )
+    evaluate.add_argument("--model", default="gpt-6.3-astra", help="Model for optimization pair")
+    evaluate.add_argument(
+        "--tokenizer-policy",
+        choices=("strict", "conservative-estimate"),
+        default="strict",
+        help="Token policy shared by both modes (default strict)",
+    )
+    evaluate.add_argument("--seed", type=int, default=713, help="Deterministic pair order seed")
+    evaluate.add_argument(
+        "--max-inference-requests",
+        type=int,
+        help="Shared inference request cap for both modes (optimization pair only)",
+    )
+    evaluate.add_argument(
+        "--max-trial-requests",
+        type=int,
+        help="Inference request cap per mode per task (optimization pair only, 1-12, default 3)",
     )
     evaluate.add_argument("--effort", choices=("low", "medium", "high"), default="medium")
     evaluate.add_argument(
-        "--tasks", type=int, default=2, help="Tasks per model, 1 to 24 (default 2)"
+        "--tasks",
+        type=int,
+        default=2,
+        help="Task count (model comparison 1-24; optimization pair 1-8; default 2)",
     )
     evaluate.add_argument(
         "--max-request-bytes",
@@ -123,7 +148,7 @@ def parser() -> argparse.ArgumentParser:
         help="Run a native CLI through an isolated private proxy",
         usage="contextflux wrap {codex,claude} [--auth {auto,subscription,api-key}] "
         "[--diagnostics] [--show-catalog] [--passthrough] [--optimize] [--tokenizer-policy POLICY] "
-        "[--routing-mode {strict,shadow}] [--independent-task] "
+        "[--routing-mode {strict,shadow}] [--independent-task] [--experimental-log-runs] "
         "[--evidence FILE --objective OBJECTIVE] [-- NATIVE_ARGS ...]",
         description="Claude uses native login unless --auth api-key is explicit. "
         "Claude supports --diagnostics and opt-in --optimize. "
@@ -184,6 +209,11 @@ def parser() -> argparse.ArgumentParser:
         "--optimize",
         action="store_true",
         help="Experimental Claude mode: minify eligible fresh JSON tool results",
+    )
+    wrap.add_argument(
+        "--experimental-log-runs",
+        action="store_true",
+        help="Experimental Codex opt-in: fold recoverable repeats in direct shell progress logs",
     )
     return root
 
@@ -453,9 +483,9 @@ def evaluate_models(options: argparse.Namespace) -> int:
     import signal
 
     from contextflux.core.config import MAX_REQUEST_BYTES
-    from contextflux.evaluation.comparison import Plan
+    from contextflux.evaluation.comparison import MAX_CALLS, Plan
 
-    limit = options.max_request_bytes
+    limit = getattr(options, "max_request_bytes", None)
     if limit is None:
         limit = (
             os.getenv("CONTEXTFLUX_EVALUATION_MAX_REQUEST_BYTES")
@@ -465,6 +495,85 @@ def evaluate_models(options: argparse.Namespace) -> int:
     if not re.fullmatch(r"[0-9]{1,12}", limit):
         print("Expected an integer evaluation body limit in bytes.", file=sys.stderr)
         return 2
+
+    if getattr(options, "optimization_pair", False):
+        from contextflux.evaluation.context_benchmark import (
+            ContextPlan,
+            run_offline,
+            terminal_summary,
+        )
+
+        if getattr(options, "candidate", None):
+            print(
+                "--candidate belongs to model comparison; omit it with --optimization-pair.",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            context_plan = ContextPlan(
+                model=options.model,
+                tasks=options.tasks,
+                effort=options.effort,
+                tokenizer_policy=options.tokenizer_policy,
+                max_request_bytes=int(limit),
+                max_inference_requests=options.max_inference_requests,
+                max_trial_requests=(
+                    MAX_CALLS if options.max_trial_requests is None else options.max_trial_requests
+                ),
+                seed=options.seed,
+            )
+        except (ValueError, TypeError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        if options.run_subscription:
+            from contextflux.evaluation.context_benchmark import run_subscription
+            from contextflux.proxy import ProxyError
+
+            print(
+                "Live subscription usage explicitly authorized: up to "
+                f"{context_plan.max_inference_requests} upstream inference requests total, "
+                f"up to {context_plan.max_trial_requests} per trial.",
+                file=sys.stderr,
+                flush=True,
+            )
+            try:
+
+                async def launch_context_pair():
+                    task = asyncio.current_task()
+                    loop = asyncio.get_running_loop()
+                    previous = signal.getsignal(signal.SIGTERM)
+                    loop.add_signal_handler(signal.SIGTERM, task.cancel)
+                    try:
+                        return await run_subscription(context_plan, authorized=True)
+                    finally:
+                        loop.remove_signal_handler(signal.SIGTERM)
+                        signal.signal(signal.SIGTERM, previous)
+
+                result = asyncio.run(launch_context_pair())
+            except asyncio.CancelledError:
+                return 128 + signal.SIGTERM
+            except KeyboardInterrupt:
+                return 130
+            except (ValueError, OSError, ProxyError, subprocess.SubprocessError):
+                print(
+                    "Cannot start paired Codex benchmark. Check native login, version "
+                    "and proxy settings.",
+                    file=sys.stderr,
+                )
+                return 1
+        else:
+            result = asyncio.run(run_offline(context_plan))
+        print(terminal_summary(result), file=sys.stderr)
+        print(json.dumps(result, indent=2))
+        return int(any(row["failure"] for row in result["trials"]))
+
+    if options.max_trial_requests is not None or options.max_inference_requests is not None:
+        print("Request cap flags require --optimization-pair.", file=sys.stderr)
+        return 2
+    if not getattr(options, "candidate", None):
+        print("Existing model comparison requires at least one --candidate.", file=sys.stderr)
+        return 2
+
     try:
         plan = Plan(
             options.baseline,
@@ -599,8 +708,12 @@ def main(argv: list[str] | None = None) -> int:
             or (options.optimize and options.passthrough)
         ):
             root.error("Claude optimization conflicts with routing controls or --passthrough.")
+        if is_claude and options.experimental_log_runs:
+            root.error("--experimental-log-runs is only available for wrap codex.")
         if options.command == "wrap" and not is_claude and options.optimize:
             root.error("--optimize is only available for wrap claude.")
+        if options.command == "wrap" and options.experimental_log_runs and options.passthrough:
+            root.error("--experimental-log-runs requires optimization enabled.")
         if options.command == "wrap" and not is_claude and options.diagnostics_file:
             root.error("--diagnostics-file is only available for wrap claude.")
         if options.command == "wrap":
@@ -705,6 +818,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if adapter and options.passthrough:
         config = config.model_copy(update={"responses_optimize": False})
+    if options.command == "wrap" and options.experimental_log_runs:
+        if not config.responses_optimize:
+            root.error("--experimental-log-runs requires optimization enabled.")
+        config = config.model_copy(update={"responses_log_runs": True})
     if adapter and options.tokenizer_policy:
         config = config.model_copy(update={"tokenizer_policy": options.tokenizer_policy})
     if options.routing_mode:

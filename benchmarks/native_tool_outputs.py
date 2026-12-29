@@ -12,6 +12,12 @@ import tiktoken
 from benchmarks.codex_sessions import EVENT, RUNS
 from contextflux.core.compatibility import TokenizerRegistry
 from contextflux.core.config import Settings
+from contextflux.evaluation.context_workload import (
+    EXTRACTION_CLOSE,
+    EXTRACTION_OPEN,
+    EXTRACTION_STRESS_RECORDS,
+    extraction_case,
+)
 from contextflux.gateway.app import create_app
 from contextflux.integrations.codex import SESSION_HEADER
 from contextflux.metrics.session import SessionStats
@@ -31,6 +37,10 @@ COMPACT = encode(ROWS).decode()
 
 def blocks(header, value):
     return [{"type": "input_text", "text": data} for data in (header, value)]
+
+
+def fenced(value):
+    return "\x60\x60\x60json\n" + value + "\n\x60\x60\x60\n"
 
 
 def pair(name, output, index=0):
@@ -90,6 +100,13 @@ def fixtures():
         ("code_mode", "exec", blocks(SCRIPT, PRETTY), blocks(SCRIPT, COMPACT)),
         ("mcp_items", "list_checks", blocks(MCP, PRETTY), blocks(MCP, COMPACT)),
         ("shell", "shell_command", SHELL + PRETTY, SHELL + COMPACT),
+        ("framed_exec", "exec_command", EXEC + fenced(PRETTY), EXEC + fenced(COMPACT)),
+        (
+            "framed_code_mode",
+            "exec",
+            blocks(SCRIPT, fenced(PRETTY)),
+            blocks(SCRIPT, fenced(COMPACT)),
+        ),
     ]
     before, after, turns = [], [], []
     for i, (case, tool, original, expected) in enumerate(changing):
@@ -112,9 +129,34 @@ def fixtures():
             body(pair("list_checks", blocks(MCP, encode(large).decode()))),
         )
     ]
+    complete_case = extraction_case()
+    ((_, fixture_json),) = complete_case.snapshot
+    pretty = EXTRACTION_OPEN + fixture_json + EXTRACTION_CLOSE
+    compact = EXTRACTION_OPEN + encode(json.loads(fixture_json)).decode() + "\n" + EXTRACTION_CLOSE
+    cases["extraction_complete"] = [
+        (body(pair("exec_command", EXEC + pretty)), body(pair("exec_command", EXEC + compact)))
+    ]
+    stress_case = extraction_case(EXTRACTION_STRESS_RECORDS)
+    ((_, stress_json),) = stress_case.snapshot
+    stress_stdout = EXTRACTION_OPEN + stress_json + EXTRACTION_CLOSE
+    # Source-shaped omission marker. Keep both sides identical to exercise the rejection path.
+    omitted = len(stress_stdout) - 3072
+    stress = body(
+        pair(
+            "exec_command",
+            EXEC
+            + "Warning: truncated output\n"
+            + stress_stdout[:2048]
+            + f"\n... {omitted} bytes omitted ...\n"
+            + stress_stdout[-1024:],
+        )
+    )
+    cases["extraction_truncation_stress"] = [(stress, stress)]
     for case, tool, output in (
         ("mcp_compact", "list_checks", MCP + "\n" + COMPACT),
         ("mixed", "exec_command", EXEC + "Starting tests\n" + PRETTY),
+        ("mixed_framed", "exec_command", EXEC + "Starting tests\n" + fenced(PRETTY)),
+        ("framed_truncated", "exec_command", EXEC + fenced(PRETTY + "\n... 64 bytes omitted ...")),
         ("malformed", "exec_command", EXEC + PRETTY[:-1]),
         ("truncated", "exec_command", EXEC + "Warning: truncated output\n" + PRETTY),
         ("source", "exec_command", EXEC + "const records = " + PRETTY + ";"),

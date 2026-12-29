@@ -21,7 +21,7 @@ from contextflux.compressors.statistical_json import StatisticalJSONCompressor
 from contextflux.core.compatibility import ProxyPolicy, TokenizerRegistry
 from contextflux.core.detector import detect_content
 from contextflux.core.tokenizer import HeuristicTokenizer, Tokenizer, get_tokenizer
-from contextflux.core.tool_outputs import OUTPUTS, analyze
+from contextflux.core.tool_outputs import OUTPUTS, analyze, format_sensitive, integrity_protected
 from contextflux.metrics.gateway import GatewayMetrics
 from contextflux.relevance.hybrid import HybridScorer, RelevanceScorer
 from contextflux.retrieval.schemas import ContextScope
@@ -85,12 +85,14 @@ class Engine:
         scorer: RelevanceScorer | None = None,
         *,
         proxy_policy: ProxyPolicy | None = None,
+        terminal_logs: bool = False,
     ):
         self.registry = registry
         self.store = store
         self.resolve = resolve
         self.scorer = scorer or HybridScorer()
         self.proxy_policy = proxy_policy
+        self.terminal_logs = terminal_logs
         self.prefixes = PrefixTracker()
 
     async def tokenizer(self, model: str, *, allow_configured_estimate: bool = False) -> Tokenizer:
@@ -265,14 +267,29 @@ class Engine:
         metrics.original_bytes = metrics.optimized_bytes = len(raw)
         group = self.prefixes.digest(scope.tenant_id, thread, body["model"])
         async with self.prefixes.lock(group):
-            pending: dict[int, bytes] = {}
+            pending: dict[int, tuple[bytes, bytes]] = {}
+            log_runs: set[int] = set()
             prepared = await self.prepare_responses(
-                body, raw, scope, metrics, enabled=enabled, group=group, pending=pending
+                body,
+                raw,
+                scope,
+                metrics,
+                enabled=enabled,
+                group=group,
+                pending=pending,
+                log_runs=log_runs,
             )
             if prepared is body:
                 items = body.get("input")
                 if (
-                    metrics.skip_reason in {"protected_content", "unsupported_format"}
+                    metrics.skip_reason
+                    in {
+                        "protected_content",
+                        "unsupported_format",
+                        "integrity_protected",
+                        "format_sensitive_instruction",
+                        "unsupported_output_metadata",
+                    }
                     and isinstance(items, list)
                     and len(items) <= 512
                 ):
@@ -280,7 +297,7 @@ class Engine:
                 return raw
             start = perf_counter()
             try:
-                wire = await asyncio.to_thread(splice_outputs, raw, body, prepared)
+                wire = await asyncio.to_thread(splice_outputs, raw, body, prepared, log_runs)
             except (ValueError, TypeError, RecursionError, IndexError, StopIteration):
                 metrics.strategies.clear()
                 metrics.optimized_estimated_input = metrics.original_estimated_input
@@ -302,9 +319,10 @@ class Engine:
         *,
         enabled: bool,
         group: bytes | None = None,
-        pending: dict[int, bytes] | None = None,
+        pending: dict[int, tuple[bytes, bytes]] | None = None,
+        log_runs: set[int] | None = None,
     ) -> dict:
-        """Only compact complete JSON output strings. Preserve native item structure."""
+        """Transform only verified output strings. Preserve native item structure."""
         started = perf_counter()
         try:
             tokenizer = await self.tokenizer(body["model"], allow_configured_estimate=True)
@@ -378,20 +396,38 @@ class Engine:
                 )
                 return body
             report = metrics.tool_diagnostics
+            if integrity_protected(body):
+                metrics.skip_reason = "integrity_protected"
+                if report:
+                    report.rejected[metrics.skip_reason] += 1
+                return body
             candidates, reason = await asyncio.to_thread(
-                analyze, items, proxy=bool(proxies), report=report
+                analyze, items, proxy=bool(proxies), report=report, terminal_logs=self.terminal_logs
             )
+            if candidates and format_sensitive(body, items):
+                metrics.skip_reason = "format_sensitive_instruction"
+                if report:
+                    report.rejected[metrics.skip_reason] += len(candidates)
+                return body
             group = group or self.prefixes.digest(
                 scope.tenant_id, scope.conversation_id, body["model"]
             )
             indices = [i for i, item in enumerate(items) if item.get("type") in OUTPUTS]
-            fresh, replay = self.prefixes.plan(group, items, indices)
+            fresh, replay, changed = self.prefixes.plan(
+                group, items, indices, {key: value for key, value in body.items() if key != "input"}
+            )
             if report:
                 report.decisions["fresh_outputs"] = len(fresh)
                 report.decisions["historical_outputs"] = len(indices) - len(fresh)
             if not candidates:
                 metrics.reasons.append("no_context")
                 metrics.skip_reason = reason
+                return body
+            if changed:
+                metrics.cache_protected = len(candidates)
+                metrics.skip_reason = "cache_prefix"
+                if report:
+                    report.rejected["changed_prefix"] += 1
                 return body
             fresh = {i: key for i, key in fresh.items() if i in candidates}
             replay = [i for i in replay if i in candidates]
@@ -409,6 +445,7 @@ class Engine:
             metrics.optimization_eligible = True
             updated = items.copy()
             rejected = set()
+            applied = {}
             for index in [*replay, *fresh]:
                 candidate = candidates[index]
                 text = candidate.text
@@ -422,6 +459,17 @@ class Engine:
                         reason = await asyncio.to_thread(
                             _proxy_gate, self.proxy_policy, proxies, text, candidate.compact
                         )
+                    elif candidate.strategy == "terminal_log_runs":
+                        before, after = await asyncio.to_thread(
+                            lambda original=text, folded=candidate.compact: (
+                                tokenizer.count_text(original),
+                                tokenizer.count_text(folded),
+                            )
+                        )
+                        if before.kind != "exact_text" or after.kind != "exact_text":
+                            reason = "unsafe"
+                        elif before.tokens - after.tokens < 2:
+                            reason = "below_threshold"
                     else:
                         result = await self.compress(
                             text, "auto", tokenizer, scope, CompressionPolicy(), minify_only=True
@@ -434,6 +482,7 @@ class Engine:
                     rejected.add(reason)
                     continue
                 updated[index] = candidate.replace(items[index])
+                applied[index] = candidate.strategy
             if updated == items:
                 metrics.reasons.append("unchanged")
                 if rejected <= {
@@ -483,7 +532,11 @@ class Engine:
                 metrics.reasons.append("wire_threshold")
                 metrics.skip_reason = "below_threshold"
                 return body
-            metrics.strategies.append("json_minify")
+            metrics.strategies.extend(sorted(set(applied.values())))
+            if log_runs is not None:
+                log_runs.update(
+                    i for i, strategy in applied.items() if strategy == "terminal_log_runs"
+                )
             metrics.optimized_estimated_input = size
             if pending is None:
                 self.prefixes.remember(fresh, items, updated)

@@ -1,9 +1,54 @@
-# ContextFlux 0.1.0a2 release readiness
+# ContextFlux release readiness
 
-This is a local preparation record only. Version 0.1.0a2 is not published,
-tagged or pushed by this work. Claude passthrough is the default; the
-`--optimize` mode is experimental and has synthetic offline evidence only.
-Do not claim live Claude token, billing, quota or cache savings.
+## 0.1.0a3 acceptance checklist
+
+- [x] Freeze the feature scope and retain strict dispatch, opt-in terminal log
+  folding and Claude passthrough by default.
+- [x] Set package metadata and current release documentation to 0.1.0a3.
+- [x] Pass all three [isolated native log cases](terminal_log_runs.md#native-mock-provider-results)
+  on the developer's Mac using Codex 0.168.0 and a local mock provider.
+- [x] Add verified vocabulary setup, offline native tool and log benchmarks,
+  and installed-wheel paired CLI checks to the CI matrix.
+- [x] Pass local regression, lint, dependency consistency, distribution
+  inspection and strict Twine checks.
+- [x] Install the wheel with all runtime dependencies in a new virtual
+  environment outside the checkout using cached dependency wheels.
+- [ ] Confirm the hosted macOS and Linux CI matrix for the release revision.
+- [ ] Run the index-resolved build, clean wheel and pipx installs, and audit
+  the resolved runtime dependencies on a host with package-index access.
+- [ ] Obtain maintainer approval for publication.
+
+The developer's native mock-provider run measured 5,015 fewer HTTP body bytes
+for the linker fixture and 6,384 fewer for the test fixture. Both positives
+passed exact expansion, diagnostic evidence and wire restoration checks.
+The truncated control remained unchanged. Both modes used two mock inference
+requests and one tool call per trial with zero retrieval calls. These
+measurements establish native serialization and the optimizer's local behavior.
+Authenticated transport has its own verification record. Live compression
+quality, provider token savings, cache effects, cost and quota savings remain
+unmeasured.
+
+Local macOS arm64 verification with Python 3.12.14 passed **1,615 tests**.
+Sixteen cases skipped, including five loopback-restricted tests and eleven
+opt-in executable tests. The native log acceptance result above came from the
+separate developer run. All 17 documented offline modules and the installed
+wheel's eight paired context workloads passed. The paired mock run completed
+22 requests and saved 18,606 HTTP body bytes with comparable exposure across
+all eight pairs.
+
+The 0.1.0a3 source distribution and wheel built using local build dependencies,
+passed `scripts/check_dist.py` and passed strict Twine checks. The clean
+virtual environment resolved all runtime dependencies from cached wheels
+and passed `pip check`, installed imports, version, CLI help and offline
+evaluation checks. DNS access to PyPI blocked normal isolated build dependency
+resolution and the vulnerability audit. The pipx offline install lacked its
+required shared pip wheel.
+
+## Historical 0.1.0a2 preparation
+
+Claude passthrough was the default for this release. The `--optimize` mode
+was experimental with synthetic offline evidence. The preparation run did
+not measure live Claude token, billing, quota or cache savings.
 
 ## 0.1.0a2 acceptance checklist
 
@@ -59,28 +104,24 @@ credentials. A separate maintainer decision is required for any public release.
 
 ## Package identity
 
-The intended distribution and console script are both `contextflux`. On
-2026-12-23 the public [project page](https://pypi.org/project/contextflux/),
-[JSON API](https://pypi.org/pypi/contextflux/json) and
-[simple index](https://pypi.org/simple/contextflux/) returned HTTP 404.
-No public listing was visible. This cannot rule out a reserved, prohibited,
-confusable or previously removed name. Check again immediately before release.
-A network failure or an index mirror miss is inconclusive.
+The distribution and console script are both `contextflux`. Review the
+[PyPI project page](https://pypi.org/project/contextflux/) and verify maintainer
+access before publication. Check the target version separately. A network
+failure or an index mirror miss is inconclusive.
 
 ```sh
 curl -sS -o /dev/null -w '%{http_code}\n' https://pypi.org/pypi/contextflux/json
-curl -sS -o /dev/null -w '%{http_code}\n' https://pypi.org/simple/contextflux/
+curl -sS -o /dev/null -w '%{http_code}\n' https://pypi.org/pypi/contextflux/0.1.0a3/json
 ```
 
-If an entry appears, stop and establish project ownership before using the
-name. Do not install an unrelated package to test availability. Confirm
-maintainer access, 2FA, trusted publishing configuration, public source and
-issue tracker URLs, and the private security contact before publication.
-No remote repository URL has been assumed.
+An existing 0.1.0a3 entry requires checking its provenance before proceeding.
+Confirm 2FA, trusted publishing configuration, public source and issue
+tracker URLs, and the private security contact before publication.
 
 ## Repeatable checks
 
-Start from a clean source checkout with an empty `dist/` and Python 3.12.
+Start from a clean source checkout with Python 3.12 and a fresh
+`dist/v0.1.0a3/` output directory.
 The target CI matrix also covers 3.13 and 3.14 on Ubuntu and macOS. Native
 process supervision uses POSIX signals. Windows and other Python versions
 are unverified. Codex 0.168.0 is required for subscription use only.
@@ -91,12 +132,13 @@ source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -e '.[dev,release]'
 python -m pip check
+contextflux prepare-tokenizers
 ruff check .
 ruff format --check .
 python -m pytest -q -rs
-python -m build
-python -m twine check --strict dist/*
-python scripts/check_dist.py
+python -m build --outdir dist/v0.1.0a3
+python -m twine check --strict dist/v0.1.0a3/*
+python scripts/check_dist.py dist/v0.1.0a3
 ```
 
 The distribution check validates the version, license, entry point,
@@ -109,26 +151,30 @@ Install the built wheel in an independent environment outside the source tree.
 The following commands use a virtual environment and a separate pipx home.
 
 ```sh
-root="$PWD"
+dist="$PWD/dist/v0.1.0a3"
 scratch="$(mktemp -d)"
 python -m venv "$scratch/alpha"
 (
+  set -e
   cd "$scratch"
   source alpha/bin/activate
-  python -m pip install "$root"/dist/*.whl
+  python -m pip install "$dist"/contextflux-0.1.0a3-py3-none-any.whl
   python -m pip check
   python -I -c 'import contextflux.proxy, contextflux.providers.responses, tiktoken'
   contextflux --version
   contextflux config show
   contextflux wrap codex --help
+  contextflux wrap claude --help
   contextflux evaluate --candidate example --tasks 1
+  contextflux evaluate --optimization-pair --tasks 8 --tokenizer-policy conservative-estimate > pairs.json
   python -m pip freeze --exclude contextflux > runtime.txt
 )
 python -m pip_audit --strict --no-deps --disable-pip -r "$scratch/runtime.txt"
 (
+  set -e
   export PIPX_HOME="$scratch/pipx" PIPX_BIN_DIR="$scratch/bin"
   cd "$scratch"
-  pipx install --python python3.12 "$root"/dist/*.whl
+  pipx install --python python3.12 "$dist"/contextflux-0.1.0a3-py3-none-any.whl
   "$scratch/bin/contextflux" --version
   "$scratch/bin/contextflux" evaluate --candidate example --tasks 1
 )
@@ -136,9 +182,10 @@ python -m pip_audit --strict --no-deps --disable-pip -r "$scratch/runtime.txt"
 
 Resolve the dependencies normally. Installing with `--no-deps` verifies only
 a limited part of the distribution and is insufficient for acceptance. The
-CLI should report `contextflux 0.1.0a1` and the evaluation should return
-`offline_preview`. A clean runtime audit must include all resolved production
-dependencies. The local project itself has no public advisory identity yet.
+CLI should report `contextflux 0.1.0a3`. The model comparison should return
+`offline_preview` and the paired benchmark should report eight completed
+mock pairs. A clean runtime audit must include all resolved production
+dependencies.
 
 ## Offline benchmarks
 
@@ -149,10 +196,12 @@ vocabularies, synthetic fixtures, scripted results and mock transports.
 ```sh
 for suite in content_detection json_compression context_recovery lossy_compression \
   relevance rag_compression gateway codex_sessions tokenizer_compatibility \
-  native_tool_outputs shadow_routing pre_session model_profiles empirical_routing
+  native_tool_outputs terminal_log_runs claude_compression claude_lineages \
+  shadow_routing pre_session model_profiles empirical_routing
 do
   python -m "benchmarks.$suite" || exit 1
 done
+contextflux evaluate --optimization-pair --tasks 8 --tokenizer-policy conservative-estimate
 ```
 
 The optional pretrained MiniLM evaluation requires local weights and separate

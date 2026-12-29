@@ -49,6 +49,41 @@ Tiktoken vocabularies. This works with pipx too. The command can require
 network access and a writable cache. Use `contextflux doctor` for a local
 readiness check without downloading vocabularies.
 
+## Native tool outputs
+
+By default, eligible complete JSON in verified native tool envelopes can be
+minified with a usable tokenizer. ContextFlux supports standalone JSON and an
+explicit whole-output JSON fence. It preserves call IDs, execution metadata,
+instructions and provider-managed state. For tasks requiring exact text or
+formatting, use subscription `--passthrough`.
+
+Codex terminal log folding in 0.1.0a3 is experimental and off by default.
+This command starts a normal Codex session using the selected authentication mode.
+
+```sh
+contextflux wrap codex --experimental-log-runs --tokenizer-policy conservative-estimate
+```
+
+The option requires Responses optimization and a usable tokenizer policy.
+Only complete, eligible progress logs inside verified direct shell results
+can fold. Code Mode logs, truncated outputs and nonzero command exits pass
+through. Scoped retries and continuations replay accepted representations
+when the original prefix and request envelope match. See the
+[terminal log guide](terminal_log_runs.md) for exact expansion and the
+credential-free native acceptance command.
+
+Use the paired benchmark to verify behavior offline with synthetic fixtures:
+
+```sh
+contextflux evaluate --optimization-pair --tasks 8 --tokenizer-policy conservative-estimate
+```
+
+Benchmark reports compare observed fixture exposure before attributing pair
+deltas. They distinguish filtering or truncation, optimizer abstention, and
+operational failure. Sanitized `tool_output_diagnostics` covers inference
+attempts in both modes, including requests with no tool result.
+[Paired benchmark report fields](context_benchmark.md#report)
+
 ## Authentication
 
 | Command | Decision |

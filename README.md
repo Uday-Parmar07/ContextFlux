@@ -7,7 +7,7 @@ formatting in structured tool results and forwards the request to the model
 you selected. It can also run as an authenticated HTTP gateway or as a Python
 library. Session statistics and experimental routing advice are optional.
 
-**0.1.0a2 · Alpha · MIT · Python 3.12+ · macOS and Linux targets**
+**0.1.0a3 · Alpha · MIT · Python 3.12+ · macOS and Linux targets**
 
 [Installation](#installation) · [Quick start](#quick-start) · [Measurements](#measurements) ·
 [Security](#security-and-privacy) · [Release checklist](docs/release.md)
@@ -36,7 +36,7 @@ contextflux --help
 ```
 
 To install a locally built artifact, replace `.` with the path to
-`contextflux-0.1.0a2-py3-none-any.whl`. Verify the origin of any artifact.
+`contextflux-0.1.0a3-py3-none-any.whl`. Verify the origin of any artifact.
 
 ## Quick start
 
@@ -122,8 +122,9 @@ contextflux config set tokenizer-policy conservative-estimate
 
 For an unverified tokenizer, both `o200k_base` and `cl100k_base` must predict
 sufficient, consistent savings and the request must shrink. Only verified
-JSON whitespace removal is eligible. These are estimates. Exact local text
-counts also cannot establish the provider's complete request count.
+JSON whitespace removal is eligible by default. The separate experimental
+log-folding opt-in uses the same conservative estimates. Both policies report
+local counts separately from provider counts.
 
 Save preferences for future Codex launches or reset an individual setting.
 
@@ -167,7 +168,7 @@ Native Codex ── HTTP / SSE ──► Private loopback listener
                                       │
                          Inspect fresh tool outputs
                                       │
-                       Verify JSON and measure savings
+                     Verify candidate and measure savings
                                       │
                        Forward original or smaller body
                                       │
@@ -177,8 +178,10 @@ Native Codex ── HTTP / SSE ──► Private loopback listener
 The wrapper waits for readiness, launches Codex with temporary provider
 overrides and shuts down the listener when the native process exits.
 It preserves message order, tool identifiers, arguments, reasoning items,
-instructions and provider-managed state. Prior optimization decisions are
-replayed for matching prefixes. Local stability cannot guarantee a cache hit.
+instructions and provider-managed state. Verified retries and continuations
+replay previously accepted representations when their original prefixes and
+envelopes match. This check measures local wire stability. Provider cache hits
+require reported usage.
 
 | Integration | Supported alpha behavior |
 | --- | --- |
@@ -194,8 +197,9 @@ Docker setup and local compression without provider credentials.
 
 ### Compression and recovery
 
-- The [Codex adapter](docs/native_tool_outputs.md) recognizes complete
-  structured tool results. Mixed terminal text, truncated JSON, source code
+- The [Codex adapter](docs/native_tool_outputs.md) minifies whole JSON
+  documents in verified native result envelopes, including an explicit
+  whole-output JSON fence. Mixed terminal text, truncated JSON, source code
   and unsupported items pass through. Use subscription `--passthrough` for
   whitespace-sensitive tasks.
 - The library supports [verified JSON minification and row factoring](docs/json_compression.md).
@@ -207,6 +211,10 @@ Docker setup and local compression without provider credentials.
 - [Context recovery](docs/context_recovery.md) can restore the original within
   its scope and lifetime. Restoration cannot guarantee answer quality. The
   Codex wrapper does not enable lossy transformations.
+- [Experimental terminal log runs](docs/terminal_log_runs.md) fold consecutive,
+  identical progress lines with exact local expansion and no retrieval.
+  Enable them explicitly with `--experimental-log-runs`. Only verified direct
+  shell results are eligible. Code Mode logs and truncated results pass through.
 
 ### Experimental routing
 
@@ -221,15 +229,46 @@ Preview a comparison offline with
 `--run-subscription` authorizes evaluation inference. See
 [shadow routing](docs/shadow_routing.md) and [evidence import](docs/empirical_routing.md).
 
+Run the paired context benchmark offline (the default; no credentials or
+provider requests):
+
+```sh
+contextflux evaluate --optimization-pair --tasks 8 --tokenizer-policy conservative-estimate
+```
+
+It exercises eight fixed synthetic Codex-style workloads through the real
+gateway and mocked provider. Reports distinguish task outcome, optimizer
+abstention and fixture exposure. Pair deltas require comparable optimization
+opportunities. Sanitized diagnostics count result types, envelope categories,
+sizes, JSON candidates and truncation markers without retaining tool text.
+The mock answer and mock usage exercise grading and accounting. For an
+explicitly authorized native subscription comparison, add `--run-subscription`
+to consume bounded account usage. See the [paired benchmark guide](docs/context_benchmark.md).
+
 ## Measurements
 
 **Developer-reported live observation.** A structured Codex subscription test
 completed two requests and optimized one. Both proxy tokenizers estimated
 1,633 fewer input tokens on the changed request (6.19%). Its HTTP body shrank
-by 2,786 bytes. The expected answer was preserved in this example. A separate
-nine-request session reported 257,581 actual provider input tokens, including
-218,174 cached tokens, with no eligible transformations. These samples do
-not establish billed savings, quota savings or general answer quality.
+by 2,786 bytes. A separate nine-request session reported 257,581 actual provider input tokens, including
+218,174 cached tokens, with no eligible transformations. This confirms
+authenticated transport and usage accounting. Provider-measured token
+savings from compression remain unverified.
+
+**Native Codex acceptance with a mock provider.** On macOS with Codex 0.168.0,
+both experimental log fixtures reached the proxy intact and passed exact
+expansion, diagnostic evidence and wire restoration checks. The truncated
+control passed through unchanged. Each mode made two mocked inference
+requests, one tool call and zero retrieval calls.
+
+| Native fixture | Forwarded HTTP body bytes | Tool-result bytes | Estimated input tokens saved, o200k / cl100k |
+| --- | ---: | ---: | ---: |
+| Linker failure | 45,845 → 40,830 | 5,492 → 644 | 1,825 / 1,823 |
+| Test failure | 47,249 → 40,865 | 6,914 → 684 | 1,684 / 1,682 |
+
+The byte counts were measured at the mock-provider boundary. The token
+deltas are local estimates. Live answer quality, provider cache savings,
+billing and quota savings remain unmeasured. [Native log acceptance](docs/terminal_log_runs.md#native-mock-provider-results)
 
 **Claude Code measurements are separate.** The developer verified native
 subscription authentication and HTTP/SSE transport live in passthrough mode.
@@ -238,13 +277,21 @@ and 61,040 HTTP-body bytes were removed. This does not establish live Claude
 token reduction, provider-cache reuse, answer quality, cost or subscription
 quota savings.
 
+**Paired Codex benchmark.** The eight-case offline run with
+`--tokenizer-policy conservative-estimate` completed all 16 trials across
+22 mocked requests. Actual forwarded HTTP bodies shrank from 62,324 to
+43,718 bytes. The 64-record extraction workload saved 3,586 bytes and both proxy
+tokenizers estimated 1,280 fewer input tokens. All fixture answer and wire
+preservation checks passed. These are offline fixture results. See the
+[per-workload measurements](docs/context_benchmark.md#offline-measurements).
+
 **Reproducible offline fixtures.** One local macOS arm64 run used Python
 3.12.14 and Tiktoken 0.14.0. No real provider was contacted.
 
 | Workload | Observed result |
 | --- | --- |
 | Mock coding sessions | 74,146 → 44,901 estimated input tokens, 39.44% reduction |
-| Native-style tool outputs | 45 of 95 requests changed, all 95 preservation checks passed, 1,093,630 → 829,000 bytes |
+| Native-style tool outputs | 70 of 135 requests changed, all 135 preservation checks passed, 1,765,155 → 1,301,505 bytes |
 | Recoverable JSON and logs | 150/150 exact recoveries, 240/270 labelled evidence items visible |
 | Mock gateway | 192/192 protocol checks passed, 48 verified retrievals |
 | Synthetic empirical routing | 6 suggestions and 27 abstentions across 33 checks, zero switches |
@@ -256,6 +303,7 @@ the tokenizers. Measurements vary with fixtures, reference lengths and hardware.
 contextflux prepare-tokenizers
 python -m benchmarks.codex_sessions
 python -m benchmarks.native_tool_outputs
+python -m benchmarks.terminal_log_runs
 python -m benchmarks.lossy_compression
 python -m benchmarks.gateway
 python -m benchmarks.empirical_routing

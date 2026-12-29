@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "contextflux"
-version = "0.1.0a2"
+version = "0.1.0a3"
 description = "Local Codex and Claude Code proxies with conservative context optimization"
 readme = "README.md"
 license = "MIT"

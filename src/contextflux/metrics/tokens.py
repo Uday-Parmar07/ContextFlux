@@ -55,6 +55,7 @@ class ProviderUsage(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     input_tokens: int | None = Field(default=None, ge=0, strict=True)
+    base_input_tokens: int | None = Field(default=None, ge=0, strict=True)
     output_tokens: int | None = Field(default=None, ge=0, strict=True)
     total_tokens: int | None = Field(default=None, ge=0, strict=True)
     cached_input_tokens: int | None = Field(default=None, ge=0, strict=True)

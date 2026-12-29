@@ -93,6 +93,19 @@ def test_zero_and_unknown_totals():
     assert session.report()["estimated_input_saved"] == 0
 
 
+def test_historical_prefix_replay_is_counted_as_nonfresh_decision():
+    session = SessionStats(auth_mode="subscription", integration="claude")
+    session.record(
+        request(
+            operation="messages",
+            strategies=["anthropic_json_prefix_replay"],
+            skip_reason="historical_prefix_replay",
+        )
+    )
+    assert session.skip_counts == {"historical_prefix_replay": 1}
+    assert session.optimized_requests == 1
+
+
 @pytest.mark.parametrize(
     "mode,price,actual,cached,expected",
     [

@@ -1,6 +1,59 @@
-# ContextFlux 0.1.0a1 release checklist
+# ContextFlux 0.1.0a2 release readiness
 
-**Status: unpublished alpha. Hold publication until the remaining checks pass.**
+This is a local preparation record only. Version 0.1.0a2 is not published,
+tagged or pushed by this work. Claude passthrough is the default; the
+`--optimize` mode is experimental and has synthetic offline evidence only.
+Do not claim live Claude token, billing, quota or cache savings.
+
+## 0.1.0a2 acceptance checklist
+
+- [x] Project metadata, README and Claude guide identify 0.1.0a2.
+- [x] Changelog covers changes since 0.1.0a1 and labels optimizer evidence.
+- [x] Doctor states that the Claude optimizer is optional and experimental.
+- [x] Claude request hints, cache protection and abstention are documented.
+- [x] CI runs both Claude synthetic benchmarks and installed Claude CLI help.
+- [x] Full regression suite, Ruff, local synthetic benchmarks and dependency
+  consistency recorded below.
+- [x] Wheel and source archive were built with local setuptools/pip tooling;
+  `scripts/check_dist.py` passed. A clean dependency-resolved install, Twine
+  check and pip-audit remain blocked by unavailable release tools/package-index
+  access and must run in CI or another network-enabled clean environment.
+- [ ] Confirm hosted CI matrix, clean dependency-resolved installs, Twine and
+  pip-audit before approving a release.
+- [ ] Maintainer reviews artifacts and explicitly authorizes any publication.
+
+Local verification on macOS arm64 with Python 3.12.14:
+
+- `python -m pytest -q -rs`: **1,519 passed, 7 skipped**. Five skips are
+  sandbox loopback restrictions; two are opt-in native CLI tests.
+- `ruff check .`, `ruff format --check .` and `python -m pip check`: passed.
+- `python -m benchmarks.claude_compression`: 50 synthetic requests, 15
+  transformed, 61,040 HTTP-body bytes removed, mean local optimization time
+  0.371 ms/request. No provider was contacted and no Claude token/cache/quota
+  result was measured.
+- `python -m benchmarks.claude_lineages`: moving-marker case transformed 0/6
+  (0 bytes saved); verified fresh JSON case transformed 1/6 (8,823 bytes
+  saved), with the expected deterministic evidence preserved.
+- `python -m pip wheel --no-build-isolation --no-deps --wheel-dir dist .`,
+  setuptools sdist generation, wheel-from-sdist build and
+  `python scripts/check_dist.py`: passed for 0.1.0a2.
+- Editable installation in the existing development environment and
+  `contextflux --version`, `contextflux wrap claude --help`, `contextflux
+  config show` passed. This is not a clean dependency-resolved wheel install.
+- A wheel installed into a newly created temporary virtual environment with
+  `pip install --no-deps` reported 0.1.0a2 and passed CLI version and Claude
+  help smoke checks. Dependencies were deliberately not resolved there; this
+  does not close the clean dependency-resolved installation item.
+- `python -m build`, Twine and pip-audit are not installed. Attempting to
+  install release extras failed because the sandbox could not resolve the
+  package index. A direct pip-audit invocation also confirmed the module is
+  absent. The clean install and dependency vulnerability audit remain open.
+
+## Historical 0.1.0a1 release checklist
+
+This section records the original preparation of the 0.1.0a1 alpha. The
+observations and open items below describe that checkout. The Claude Code
+integration was added after that version.
 The release workflow has no publish step, no write permissions and no provider
 credentials. A separate maintainer decision is required for any public release.
 

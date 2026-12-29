@@ -182,9 +182,17 @@ async def frames(
     response: httpx.Response, limit: int, frame_limit: int
 ) -> AsyncIterator[tuple[bytes, bytes | None]]:
     """Yield original LF or CRLF frames, inspecting complete events for usage only."""
+    async for item in split_frames(chunks(response, limit), frame_limit):
+        yield item
+
+
+async def split_frames(
+    source: AsyncIterator[bytes], frame_limit: int
+) -> AsyncIterator[tuple[bytes, bytes | None]]:
+    """Frame already bounded, incrementally decoded bytes without re-encoding SSE."""
     pending = bytearray()
     try:
-        async for chunk in chunks(response, limit):
+        async for chunk in source:
             search_from = max(0, len(pending) - 3)
             pending.extend(chunk)
             offset = 0

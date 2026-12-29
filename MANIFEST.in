@@ -1,5 +1,6 @@
 # Include developer materials in the source release. The wheel contains runtime code.
 include LICENSE
+include CHANGELOG.md
 exclude AGENTS.md CLAUDE.md
 include scripts/check_dist.py
 recursive-include docs *.md

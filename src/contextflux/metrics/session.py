@@ -34,6 +34,23 @@ _SKIP = {
     "optimizer_unavailable",
     "not_evaluated",
     "cache_prefix",
+    "no_tool_results",
+    "missing_session_identity",
+    "session_capacity",
+    "mixed_or_unsupported_output",
+    "unrecognized_continuation",
+    "changed_request_envelope",
+    "historical_tool_result",
+    "explicit_cache_protection",
+    "format_sensitive_instruction",
+    "lineage_capacity",
+    "ambiguous_lineage",
+    "missing_agent_identity",
+    "request_class_protection",
+    "prefix_replay_unverified",
+    "unverified_tool_result",
+    "historical_prefix_replay",
+    "protected_tool_result",
     "estimators_unavailable",
     "estimator_disagreement",
 }
@@ -156,6 +173,11 @@ class SessionStats(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, strict=True)
     session_id: str = Field(default_factory=lambda: token_hex(16), pattern=r"^[0-9a-f]{32}$")
     auth_mode: Literal["subscription", "api-key"]
+    integration: Literal["codex", "claude"] = "codex"
+    token_count_requests: int = 0
+    stream_counts: dict[
+        Literal["completed", "failed", "interrupted", "cancelled", "incomplete"], int
+    ] = Field(default_factory=dict)
     shadow: ShadowStats = Field(default_factory=ShadowStats)
     duration_ms: float = 0
     discovery_requests: int = 0
@@ -214,9 +236,21 @@ class SessionStats(BaseModel):
             if request.catalog and request.catalog.publication != "superseded":
                 self.shadow.last_discovery = request.catalog
             return
-        if request.operation not in {"responses", "chat"}:
+        if request.operation == "count_tokens":
+            self.token_count_requests += 1
+            return
+        if request.operation not in {"responses", "chat", "messages"}:
             return
         self.inference_requests += 1
+        if request.stream_status in {
+            "completed",
+            "failed",
+            "interrupted",
+            "cancelled",
+            "incomplete",
+        }:
+            status = request.stream_status
+            self.stream_counts[status] = self.stream_counts.get(status, 0) + 1
         self.shadow.record(request)
         self.completed_requests += int(request.outcome == "completed")
         if request.outcome != "completed":
@@ -244,7 +278,9 @@ class SessionStats(BaseModel):
             self.paired_cached_input_tokens += cached
         self.optimized_requests += int(bool(request.strategies))
         self.eligible_requests += int(request.optimization_eligible is True)
-        if not request.strategies:
+        # A prefix replay reapplies an accepted compact representation. It has a
+        # strategy, but still needs a visible non-fresh decision count.
+        if not request.strategies or request.skip_reason == "historical_prefix_replay":
             reason = request.skip_reason if request.skip_reason in _SKIP else "not_evaluated"
             self.skip_counts[reason] = self.skip_counts.get(reason, 0) + 1
         if (
@@ -314,6 +350,7 @@ class SessionStats(BaseModel):
             saved = original - optimized - self.continuation_estimated_input
         n = self.inference_requests
         result = self.model_dump(mode="json")
+        result["provider"] = "anthropic" if self.integration == "claude" else "openai"
         result["shadow"] = self.shadow.report()
         if self.auth_mode == "subscription":
             del result["estimated_input_savings_usd"], result["priced_requests"]
@@ -351,6 +388,10 @@ class SessionStats(BaseModel):
             f" · {self.optimized_requests} optimized · {data['unmodified_requests']} unchanged"
             f" · {self.discovery_requests} discovery",
         ]
+        if self.integration == "claude":
+            lines.insert(
+                1, f"Claude Code · Anthropic passthrough · {self.token_count_requests} token counts"
+            )
         if self.skip_counts:
             lines.append(
                 "Skipped " + ", ".join(f"{k}={v}" for k, v in sorted(self.skip_counts.items()))

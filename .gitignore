@@ -36,3 +36,6 @@ node_modules/
 
 # Release virtual environments
 /.venv-release/
+
+# Private planning document
+/Build Token Optimisation Project.pdf

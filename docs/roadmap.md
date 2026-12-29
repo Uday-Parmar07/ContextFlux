@@ -6,8 +6,8 @@ generateContent. Phase 8 packages the CLI and adds the isolated
 [Codex Responses integration](cli-codex.md). Lossless-only stays the default.
 Code and plain text compression remain deferred.
 
-The [0.1.0a1 release candidate checklist](release.md) covers the unpublished
-alpha, package provenance and required CI checks. This milestone does not
+The [0.1.0a1 release checklist](release.md) records the original alpha
+preparation, package provenance and CI checks. This milestone does not
 activate effective routing, WebSockets or the dashboard.
 
 | Phase | Scope | Evidence needed to finish |
@@ -24,6 +24,7 @@ activate effective routing, WebSockets or the dashboard.
 | 8a · [Session analytics](session_analytics.md) | Wrapper totals, optional local SQLite history and paired mock workloads | Terminal usage, retry and failure accounting, privacy, concurrent saves and structural preservation |
 | 8b · [Tokenizer compatibility](tokenizer_compatibility.md) | Verified mappings, opt-in proxy estimates and stable Responses prefixes | Offline policy comparisons, rejection tests, multi-turn prefix checks and separate provider coverage |
 | 8c · [Native Codex outputs](native_tool_outputs.md) | Format-aware JSON eligibility and opt-in diagnostics | Source-based fixtures, metadata fidelity, safe rejection, proxy estimates and optional live check |
+| 8d · [Claude Code integration](cli-claude.md) | Foreground native login or explicit key, private Messages HTTP/SSE and cache usage accounting | Included in 0.1.0a2. Passthrough remains the default. Experimental fresh tool-result JSON minification is opt-in and synthetic-tested; cache and answer behavior still need authorized live A/B validation. |
 | 9a · [Shadow routing](shadow_routing.md) | Local complexity classification, catalog filters, advisory tiers and abstention statistics | Labelled offline evaluation, privacy, session protection and unchanged dispatch |
 | 9b · [Pre-session evaluation](shadow_routing.md#pre-session-evaluation) | Independent CLI intent classification and first-request compatibility checks | Synthetic native initialization, authenticated catalog isolation, explicit safety vetoes and pinned dispatch |
 | 9c · [Authenticated catalogs and readiness](catalog.md) | Native discovery, per-account evidence, startup controls and compatibility counts | Pinned schema checks, synthetic HTTP discovery and unchanged dispatch |

@@ -77,6 +77,8 @@ class GatewayMetrics(BaseModel):
     http_version: str | None = None
     stream_requested: bool | None = None
     failure_stage: str | None = None
+    validation_stage: str | None = None
+    validation_category: str | None = None
     exception_class: str | None = None
     first_sse_event: bool = False
     premature_close: bool = False
@@ -93,6 +95,7 @@ class GatewayMetrics(BaseModel):
     optimized_bytes: int | None = None
     cache_protected: int = 0
     cache_replayed: int = 0
+    optimization_diagnostics: dict[str, str | int | bool] = Field(default_factory=dict)
     continuation_estimated_input: int = 0
     tool_overhead_estimate: int = 0
     strategies: list[str] = Field(default_factory=list)

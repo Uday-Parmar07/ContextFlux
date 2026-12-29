@@ -13,6 +13,17 @@ is final before startup. The selected model and Codex arguments
 remain in control of Codex. Process-level `-c` settings select the proxy and
 leave existing model, approval and sandbox settings in effect.
 
+The [Claude Code adapter](cli-claude.md) selects the Messages wire protocol
+before launch. It shares the loopback socket, supervisor, lifespan HTTPX
+client, request controls and statistics sink. Its dedicated route set returns
+before registration of Codex and standalone gateway routes. It never constructs
+an optimization engine or catalog by default. An explicit `--optimize` option
+attaches a bounded in-memory prefix tracker that uses the strict JSON codec on
+eligible fresh standalone JSON tool results only. A per-request Anthropic transport forwards
+the original JSON bytes, inspects complete bounded SSE frames and records
+the last cumulative usage fields once at message completion. Warmup,
+counting and discovery stay separate from inference.
+
 The gateway exposes `/v1/responses` alongside Chat Completions. The Responses
 adapter keeps the original request envelope and forwards bytes unchanged when
 optimization is not selected. It does not translate Responses items to Chat

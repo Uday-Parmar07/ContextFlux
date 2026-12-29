@@ -12,6 +12,19 @@ provider APIs. A particular model may reject otherwise supported parameters.
 | Anthropic `/v1/messages` | Text turns and optional system string | No caller tools | No | Unchanged, heuristic measurement |
 | Gemini `/v1beta/models/{model}:generateContent` | Text parts and optional system instruction | No caller tools | No | Unchanged, heuristic measurement |
 
+## Claude Code integration
+
+The [Claude Code wrapper](cli-claude.md) runs a separate listener. Its native
+Messages endpoint accepts structured turns, tool and thinking blocks,
+system attribution and unknown beta fields. It relays JSON or SSE, including
+unknown typed events, and supports native token-count requests and optional
+model discovery. Only the fixed Anthropic origin is allowed. Native subscription
+HTTP/SSE transport has been verified by the developer; transformation has not
+been live-verified. Its experimental opt-in optimizer minifies only complete
+standalone JSON inside a fresh tool result, with cache-prefix and integrity
+guards. It never uses an OpenAI tokenizer for Claude and does not count tokens
+remotely. The standalone Anthropic row above is unchanged.
+
 ## Operator configuration
 
 Use [the startup instructions](gateway.md#start-locally) and set

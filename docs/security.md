@@ -20,6 +20,30 @@ The wrapper removes known gateway and provider keys from the child environment,
 but other inherited variables can reach Codex and its tools. Avoid unrelated
 secrets in that environment. Keep shell tracing off.
 
+The [Claude Code wrapper](cli-claude.md) is limited to foreground sessions on
+trusted unmanaged machines. A random custom header protects both modes.
+Native subscription authorization is transient. Explicit API mode uses a
+local marker and a proxy-held key. Only allowlisted paths at
+`https://api.anthropic.com` receive requests. No redirects, caller-selected
+hosts, pooled cookies or cross-mode retries are allowed. A local warmup
+accepts no credentials for forwarding. Upstream errors can contain sensitive
+data and reach the native client. Never record them in telemetry.
+
+Settings can override shell values. Conflicting environment variables, helper
+settings, managed configuration indicators and provider-changing arguments
+stop launch. Static checks cannot detect every centrally delivered policy or
+runtime settings change. Do not use this preview on managed devices. Local
+tools and trusted extensions can inherit the temporary session header.
+The wrapper is neither a network sandbox nor a proxy for all Claude services.
+
+Claude request transformation is off by default. The experimental `--optimize`
+mode processes only eligible fresh JSON tool results using local whitespace
+minification. It does not persist content, call remote token counting, perform
+lossy compression or claim quota savings. Protected prefixes, cache metadata,
+signed blocks and ambiguous content pass unchanged.
+`--diagnostics-file` is opt-in, writes fixed categories and numerical metadata
+only, and creates a regular owner-only JSONL file without terminal output.
+
 Do not store secrets in preferences or command arguments. Only wrapper
 preferences are written to `~/.contextflux/config.toml`. Statistics default
 to off. The optional SQLite file contains validated aggregates and fixed

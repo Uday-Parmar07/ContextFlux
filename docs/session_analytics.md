@@ -1,8 +1,8 @@
-# Codex session analytics
+# Native CLI session analytics
 
 ## Use
 
-The wrapper keeps the native terminal under Codex control. Both reporting
+The wrapper leaves the terminal under native CLI control. Both reporting
 and persistence are off by default. Export either setting independently in
 the shell that launches ContextFlux.
 
@@ -27,7 +27,28 @@ ID exits 1, an invalid ID exits 2. The standalone server does not save
 wrapped-session history. API-key sessions support the same summary and
 history settings. API calls can incur charges.
 
-## What is counted
+## Claude Code usage
+
+Session `skip_counts` use the same fixed reasons as completed request diagnostics
+for unmodified Messages calls. A request that only replays an accepted
+representation records `historical_prefix_replay` and increments the replay
+counter. Its outgoing body changed, so it is excluded from skips. Existing
+sessions retain their original aggregates, including `not_evaluated` when the
+earlier recorder discarded the reason.
+
+The same settings apply to [Claude Code](cli-claude.md). The JSON report
+identifies `integration` and `provider`. Older sessions default to Codex.
+The `usage` object reports native Anthropic `input_tokens` as `base_input_tokens`,
+cache reads as `cached_input_tokens` and creation as `cache_write_input_tokens`.
+The shared `input_tokens` field totals base input and reported cache components.
+Non-cached input includes writes. Cache breakdowns have their own coverage.
+Output uses the last cumulative update. Missing counts stay unavailable.
+A partial or errored SSE message contributes no provisional usage. No local
+estimate, price, quota change or token savings are inferred. Model discovery
+and `token_count_requests` are separate from inference. `stream_counts` tracks
+terminal statuses. Native retries are separate HTTP attempts.
+
+## Codex accounting
 
 The gateway creates local random identifiers independent of Codex sessions,
 provider requests and authentication. A middleware completion is one HTTP

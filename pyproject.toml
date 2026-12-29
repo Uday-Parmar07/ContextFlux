@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "contextflux"
-version = "0.1.0a1"
-description = "Local Codex proxy and Python LLM gateway for verified context compression"
+version = "0.1.0a2"
+description = "Local Codex and Claude Code proxies with conservative context optimization"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "ContextFlux contributors" }]
-keywords = ["codex", "llm", "context-compression", "proxy", "tokenization"]
+keywords = ["codex", "claude-code", "anthropic", "llm", "context-compression", "proxy"]
 requires-python = ">=3.12"
 classifiers = [
     "Development Status :: 3 - Alpha",

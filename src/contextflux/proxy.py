@@ -5,6 +5,7 @@ import json
 import os
 import signal
 import socket
+import stat
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, nullcontext, suppress
@@ -32,6 +33,34 @@ if TYPE_CHECKING:
 
 class ProxyError(Exception):
     """Static diagnostic suitable for the terminal."""
+
+
+def _open_diagnostics(path: str | None) -> int | None:
+    """Open an explicitly requested, private append-only JSONL diagnostics file."""
+    if path is None:
+        return None
+    nofollow = getattr(os, "O_NOFOLLOW", None)
+    if nofollow is None:
+        raise ProxyError("Secure diagnostics files are unsupported on this platform.")
+    try:
+        descriptor = os.open(
+            path,
+            os.O_WRONLY | os.O_APPEND | os.O_CREAT | nofollow,
+            0o600,
+        )
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            os.close(descriptor)
+            raise ProxyError("Diagnostics output must be a regular file.")
+        try:
+            os.fchmod(descriptor, 0o600)
+        except OSError:
+            os.close(descriptor)
+            raise
+        return descriptor
+    except ProxyError:
+        raise
+    except OSError as exc:
+        raise ProxyError("Cannot safely open the diagnostics output file.") from exc
 
 
 def _catalog_warning(report: dict) -> str:
@@ -72,7 +101,9 @@ def transport_event(metrics: GatewayMetrics, *, passthrough: bool) -> dict:
     else:
         source = "local"
     return {
-        "event": "contextflux.codex.http",
+        "event": "contextflux.claude.http"
+        if metrics.provider == "anthropic"
+        else "contextflux.codex.http",
         **({"catalog": metrics.catalog.model_dump()} if metrics.catalog else {}),
         **(
             {"shadow": metrics.shadow.model_dump(), "routing_ms": round(metrics.routing_ms, 3)}
@@ -100,6 +131,14 @@ def transport_event(metrics: GatewayMetrics, *, passthrough: bool) -> dict:
         "unknown_tokenizer": metrics.unknown_tokenizer,
         "cache_protected": metrics.cache_protected,
         "cache_replayed": metrics.cache_replayed,
+        "optimization_diagnostics": metrics.optimization_diagnostics,
+        "request_class": {
+            "models": "auxiliary_model_discovery",
+            "count_tokens": "auxiliary_token_count",
+            "messages": metrics.optimization_diagnostics.get(
+                "request_class", "messages_inference_or_auxiliary"
+            ),
+        }.get(metrics.operation, "other"),
         "original_bytes": metrics.original_bytes,
         "request_size": asdict(metrics.request_size) if metrics.request_size else None,
         "optimized_bytes": metrics.optimized_bytes,
@@ -126,6 +165,8 @@ def transport_event(metrics: GatewayMetrics, *, passthrough: bool) -> dict:
         "http_version": metrics.http_version,
         "stream_requested": metrics.stream_requested,
         "failure_stage": metrics.failure_stage,
+        "validation_stage": metrics.validation_stage,
+        "validation_category": metrics.validation_category,
         "exception_class": metrics.exception_class,
         "first_sse_event": metrics.first_sse_event,
         "premature_close": metrics.premature_close,
@@ -140,8 +181,10 @@ async def serve(
     port: int,
     *,
     private: bool,
+    claude: bool = False,
     subscription: bool = False,
     diagnostics: bool = False,
+    diagnostics_file: str | None = None,
     independent_task: bool = False,
     pre_session: PreSession | None = None,
     catalog_only: bool = False,
@@ -155,7 +198,10 @@ async def serve(
     if regular and preferences:
         report = preferences["session-summary"] == "on"
         persist = preferences["stats"] == "on"
-    session = SessionStats(auth_mode="subscription" if subscription else "api-key")
+    session = SessionStats(
+        auth_mode="subscription" if subscription else "api-key",
+        integration="claude" if claude else "codex",
+    )
     if pre_session and settings.routing_mode == "shadow" and private and independent_task:
         session.shadow.pre_session = pre_session.report
         if diagnostics:
@@ -167,24 +213,45 @@ async def serve(
             print(json.dumps(event, separators=(",", ":")), file=sys.stderr, flush=True)
     started = None
 
+    diagnostics_fd: int | None = None
+
     def observe(metrics: GatewayMetrics) -> None:
+        nonlocal diagnostics_fd
         metrics.session_id = session.session_id
-        if metrics.operation in ("models", "responses") and metrics.error != "unauthorized":
+        if (
+            metrics.operation in ("models", "responses", "messages", "count_tokens")
+            and metrics.error != "unauthorized"
+        ):
             session.record(metrics)
-        if diagnostics and metrics.operation:
-            event = transport_event(metrics, passthrough=not settings.responses_optimize)
-            print(json.dumps(event, separators=(",", ":")), file=sys.stderr, flush=True)
+        if (diagnostics or diagnostics_file) and metrics.operation:
+            event = transport_event(metrics, passthrough=not bool(metrics.strategies))
+            line = json.dumps(event, separators=(",", ":")) + "\n"
+            if diagnostics:
+                print(line, end="", file=sys.stderr, flush=True)
+            if diagnostics_fd is not None:
+                try:
+                    payload = memoryview(line.encode("utf-8"))
+                    while payload:
+                        payload = payload[os.write(diagnostics_fd, payload) :]
+                except OSError:
+                    os.close(diagnostics_fd)
+                    diagnostics_fd = None
 
     app = create_app(
         settings,
-        responses_only=private,
+        responses_only=private and not claude,
+        claude_only=claude,
         diagnostics=diagnostics,
         independent_task=independent_task,
         pre_session=pre_session,
         catalog_only=catalog_only,
         subscription=subscription,
         trial=trial,
-        observe=trial.observe if trial else observe if report or diagnostics or persist else None,
+        observe=trial.observe
+        if trial
+        else observe
+        if report or diagnostics or diagnostics_file or persist
+        else None,
     )
     config = uvicorn.Config(
         app,
@@ -199,51 +266,59 @@ async def serve(
         timeout_graceful_shutdown=2,
     )
     server = _Server(config)
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        try:
-            sock.bind(("127.0.0.1", port))
-        except OSError as exc:
-            raise ProxyError(
-                "Cannot bind loopback port. Check permissions or choose another port."
-            ) from exc
-        url = f"http://127.0.0.1:{sock.getsockname()[1]}"
-        task = asyncio.create_task(server.serve(sockets=[sock]))
-        try:
+    diagnostics_fd = _open_diagnostics(diagnostics_file)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             try:
-                async with asyncio.timeout(10):
-                    while not server.started:
-                        if task.done():
-                            raise ProxyError("Local proxy failed during startup.")
-                        await asyncio.sleep(0.02)
-                    async with httpx.AsyncClient(trust_env=False, timeout=2) as client:
-                        response = await client.get(url + "/ready")
-                        if response.status_code != 200 or response.json() != {"status": "ready"}:
-                            raise ProxyError("Local proxy is not ready.")
-            except (TimeoutError, ValueError, httpx.HTTPError) as exc:
-                raise ProxyError("Local proxy readiness check failed.") from exc
-            started = perf_counter()
-            yield Listener(url + "/v1", task, app.state.codex_catalog)
-        finally:
-            if started is not None:
-                session.duration_ms = (perf_counter() - started) * 1000
-            server.should_exit = True
-            with suppress(Exception, asyncio.CancelledError):
-                await asyncio.wait_for(task, 5)
-            if started is not None and report:
-                if subscription:
-                    print(
-                        f"ContextFlux subscription streams forwarded: {session.completed_requests}",
-                        file=sys.stderr,
-                    )
-                print(session.summary(), file=sys.stderr)
-            if started is not None and persist:
+                sock.bind(("127.0.0.1", port))
+            except OSError as exc:
+                raise ProxyError(
+                    "Cannot bind loopback port. Check permissions or choose another port."
+                ) from exc
+            url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+            task = asyncio.create_task(server.serve(sockets=[sock]))
+            try:
                 try:
-                    from contextflux.metrics.storage import save_session
+                    async with asyncio.timeout(10):
+                        while not server.started:
+                            if task.done():
+                                raise ProxyError("Local proxy failed during startup.")
+                            await asyncio.sleep(0.02)
+                        async with httpx.AsyncClient(trust_env=False, timeout=2) as client:
+                            response = await client.get(url + "/ready")
+                            if response.status_code != 200 or response.json() != {
+                                "status": "ready"
+                            }:
+                                raise ProxyError("Local proxy is not ready.")
+                except (TimeoutError, ValueError, httpx.HTTPError) as exc:
+                    raise ProxyError("Local proxy readiness check failed.") from exc
+                started = perf_counter()
+                yield Listener(url + "/v1", task, app.state.codex_catalog)
+            finally:
+                if started is not None:
+                    session.duration_ms = (perf_counter() - started) * 1000
+                server.should_exit = True
+                with suppress(Exception, asyncio.CancelledError):
+                    await asyncio.wait_for(task, 5)
+                if started is not None and report:
+                    if subscription and not claude:
+                        print(
+                            "ContextFlux subscription streams forwarded: "
+                            f"{session.completed_requests}",
+                            file=sys.stderr,
+                        )
+                    print(session.summary(), file=sys.stderr)
+                if started is not None and persist:
+                    try:
+                        from contextflux.metrics.storage import save_session
 
-                    await asyncio.to_thread(save_session, session)
-                except Exception:
-                    # Optional statistics must never change the child's exit code.
-                    print("ContextFlux could not save session statistics.", file=sys.stderr)
+                        await asyncio.to_thread(save_session, session)
+                    except Exception:
+                        # Optional statistics must never change the child's exit code.
+                        print("ContextFlux could not save session statistics.", file=sys.stderr)
+    finally:
+        if diagnostics_fd is not None:
+            os.close(diagnostics_fd)
 
 
 async def _stop(child: asyncio.subprocess.Process, sig: int) -> int:
@@ -270,8 +345,12 @@ async def supervise(
     show_catalog: bool = False,
     evidence: "EvidencePolicy | None" = None,
     preferences: dict[str, str] | None = None,
+    diagnostics_file: str | None = None,
 ) -> int:
     """Wait for the native process, an interrupt, or an unexpected server exit."""
+    claude = bool(integration and integration.wire_api == "messages")
+    if claude and (independent_task or catalog_only or show_catalog or evidence):
+        raise ProxyError("Claude supports strict passthrough only.")
     pre_session = None
     if evidence and not (
         integration
@@ -306,8 +385,10 @@ async def supervise(
             settings,
             port,
             private=integration is not None,
+            **({"claude": True} if claude else {}),
             subscription=bool(integration and integration.subscription),
             diagnostics=bool(integration and integration.diagnostics),
+            **({"diagnostics_file": diagnostics_file} if diagnostics_file is not None else {}),
             **({"catalog_only": True} if catalog_only else {}),
             **({"preferences": preferences} if preferences else {}),
             **({"independent_task": True, "pre_session": pre_session} if pre_session else {}),

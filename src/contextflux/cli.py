@@ -11,6 +11,7 @@ from dataclasses import replace
 from importlib.metadata import version
 from importlib.util import find_spec
 
+from contextflux.integrations import claude
 from contextflux.integrations.codex import (
     SUBSCRIPTION_VERSION,
     Codex,
@@ -33,7 +34,8 @@ def parser() -> argparse.ArgumentParser:
     config = commands.add_parser(
         "config",
         help="Manage wrapper preferences in ~/.contextflux/config.toml",
-        description="Preferences apply to wrap codex. Flags override environment and saved values. "
+        description="Stats and summary apply to both wrappers. "
+        "Other preferences apply to Codex. Flags override environment and saved values. "
         "Do not enter credentials. "
         + ". ".join(f"{k} ({', '.join(v)})" for k, v in CHOICES.items()),
     )
@@ -106,6 +108,11 @@ def parser() -> argparse.ArgumentParser:
     doctor_command = commands.add_parser(
         "doctor", help="Check local dependencies and configuration without inference"
     )
+    doctor_command.add_argument(
+        "--provider",
+        choices=["claude"],
+        help="Check Claude Code login and gateway compatibility only",
+    )
     stats = commands.add_parser("stats", help="Read local session statistics (latest 100)")
     selection = stats.add_mutually_exclusive_group()
     selection.add_argument("--last-session", action="store_true", help="Latest saved session")
@@ -114,14 +121,16 @@ def parser() -> argparse.ArgumentParser:
     wrap = commands.add_parser(
         "wrap",
         help="Run a native CLI through an isolated private proxy",
-        usage="contextflux wrap codex [--auth {auto,subscription,api-key}] "
-        "[--diagnostics] [--show-catalog] [--passthrough] [--tokenizer-policy POLICY] "
+        usage="contextflux wrap {codex,claude} [--auth {auto,subscription,api-key}] "
+        "[--diagnostics] [--show-catalog] [--passthrough] [--optimize] [--tokenizer-policy POLICY] "
         "[--routing-mode {strict,shadow}] [--independent-task] "
         "[--evidence FILE --objective OBJECTIVE] [-- NATIVE_ARGS ...]",
-        description="Use native ChatGPT login or an explicit OpenAI API key.",
+        description="Claude uses native login unless --auth api-key is explicit. "
+        "Claude supports --diagnostics and opt-in --optimize. "
+        "Other controls are Codex-only.",
         allow_abbrev=False,
     )
-    wrap.add_argument("integration", choices=["codex"])
+    wrap.add_argument("integration", choices=["codex", "claude"])
     wrap.add_argument("--evidence", help="Imported numerical snapshot for subscription shadow mode")
     wrap.add_argument(
         "--objective",
@@ -154,17 +163,27 @@ def parser() -> argparse.ArgumentParser:
         "--auth",
         choices=("auto", "subscription", "api-key"),
         default=None,
-        help="Follow native login (default), require ChatGPT, or use a paid API key",
+        help="Follow native login (default), require a subscription, or use a paid API key",
     )
     wrap.add_argument(
         "--diagnostics",
         action="store_true",
-        help="Print sanitized subscription transport events and disable Codex provider retries",
+        help="Print sanitized transport events. Also disables Codex subscription provider retries.",
+    )
+    wrap.add_argument(
+        "--diagnostics-file",
+        metavar="PATH",
+        help="Append sanitized Claude request events as private JSONL without terminal output",
     )
     wrap.add_argument(
         "--passthrough",
         action="store_true",
         help="Forward validated subscription request bytes without tokenization or optimization",
+    )
+    wrap.add_argument(
+        "--optimize",
+        action="store_true",
+        help="Experimental Claude mode: minify eligible fresh JSON tool results",
     )
     return root
 
@@ -224,7 +243,72 @@ def select_auth(adapter: Codex, mode: str) -> Codex:
     )
 
 
+def claude_doctor() -> int:
+    print(
+        "Claude transport: foreground Messages HTTP/SSE; passthrough is default; "
+        "experimental JSON tool-result optimization is optional."
+    )
+    print("Explicit Anthropic API key:", "configured" if claude_key() else "unset")
+    try:
+        adapter = claude.Claude.discover()
+        print("Claude Code available", adapter.version)
+        claude.check_configuration()
+        if os.getenv("CONTEXTFLUX_ANTHROPIC_URL") not in (
+            None,
+            "",
+            claude.MESSAGES_URL,
+        ):
+            raise claude.ClaudeError("Custom Anthropic destinations are unsupported.")
+        status = adapter.login_status()
+        print("Native Claude authentication:", status)
+        if status != "subscription":
+            print("For subscription mode, check claude auth status and claude auth login.")
+        return 0
+    except claude.ClaudeError as exc:
+        print(str(exc))
+    except (OSError, subprocess.SubprocessError):
+        print("Claude Code unavailable. Check PATH and claude --version.")
+    return 1
+
+
+def claude_key() -> str | None:
+    return os.getenv("CONTEXTFLUX_ANTHROPIC_API_KEY") or os.getenv("ANTHROPIC_API_KEY")
+
+
+def claude_session(options, native, token):
+    from contextflux.core.config import Settings
+
+    claude.validate_arguments(native)
+    claude.check_configuration()
+    adapter = claude.Claude.discover()
+    key = None
+    if options.auth == "api-key":
+        key = claude_key()
+        if not key:
+            raise claude.ClaudeError("Set ANTHROPIC_API_KEY for explicit paid API mode.")
+        print("Claude API-key mode can incur charges.", file=sys.stderr)
+    elif adapter.login_status() != "subscription":
+        raise claude.ClaudeError(
+            "No confirmed claude.ai login. Run claude auth login and claude auth status. "
+            "No API fallback. For paid usage select --auth api-key."
+        )
+    config = Settings(
+        gateway_keys={"session": token},
+        openai_api_key=None,
+        gemini_api_key=None,
+        anthropic_api_key=key,
+        models=[],
+        responses_optimize=options.optimize,
+        routing_mode="strict",
+        tokenizer_policy="strict",
+    )
+    if config.anthropic_url != claude.MESSAGES_URL:
+        raise claude.ClaudeError("Custom Anthropic destinations are unsupported for wrap claude.")
+    return replace(adapter, subscription=key is None, diagnostics=options.diagnostics), config
+
+
 def doctor(policy: str | None = None) -> int:
+    print("Claude Code: run contextflux doctor --provider claude for login and gateway checks.")
     print("Python", platform.python_version())
     print("ContextFlux", version("contextflux"))
     ok = True
@@ -494,7 +578,7 @@ def main(argv: list[str] | None = None) -> int:
         if options.command == "config":
             if options.action == "show":
                 saved, active = load(), effective()
-                print("Codex wrapper preferences (~/.contextflux/config.toml)")
+                print("Wrapper preferences. Claude uses stats and summary only.")
                 for name, default in DEFAULTS.items():
                     print(
                         f"{name} = {active[name]} (saved {saved.get(name, 'unset')}, "
@@ -504,8 +588,29 @@ def main(argv: list[str] | None = None) -> int:
                 update(options.key, getattr(options, "value", None))
                 print("Preferences updated. Run contextflux config show to check active values.")
             return 0
+        is_claude = options.command == "wrap" and options.integration == "claude"
+        if is_claude and (
+            options.routing_mode
+            or options.tokenizer_policy
+            or options.evidence
+            or options.objective
+            or options.independent_task
+            or options.show_catalog
+            or (options.optimize and options.passthrough)
+        ):
+            root.error("Claude optimization conflicts with routing controls or --passthrough.")
+        if options.command == "wrap" and not is_claude and options.optimize:
+            root.error("--optimize is only available for wrap claude.")
+        if options.command == "wrap" and not is_claude and options.diagnostics_file:
+            root.error("--diagnostics-file is only available for wrap claude.")
         if options.command == "wrap":
             preferences = effective()
+            if is_claude:
+                preferences = preferences | {
+                    "routing-mode": "strict",
+                    "tokenizer-policy": "strict",
+                    "auth": "subscription",
+                }
             options.auth = options.auth or preferences["auth"]
             options.routing_mode = options.routing_mode or preferences["routing-mode"]
             options.tokenizer_policy = options.tokenizer_policy or preferences["tokenizer-policy"]
@@ -533,12 +638,28 @@ def main(argv: list[str] | None = None) -> int:
     if options.command == "evaluate":
         return evaluate_models(options)
     if options.command == "doctor":
-        return doctor(options.tokenizer_policy)
+        return claude_doctor() if options.provider == "claude" else doctor(options.tokenizer_policy)
     if options.command == "stats":
         return show_stats(options)
     token = None
     adapter = None
-    if options.command in ("wrap", "catalog"):
+    if is_claude:
+        token = secrets.token_urlsafe(32)
+        try:
+            adapter, config = claude_session(options, native, token)
+        except FileNotFoundError:
+            print("Claude Code not found. Install claude and check PATH.", file=sys.stderr)
+            return 127
+        except claude.ClaudeError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        except (OSError, subprocess.SubprocessError, ValueError):
+            print(
+                "Cannot verify Claude configuration. Run contextflux doctor --provider claude.",
+                file=sys.stderr,
+            )
+            return 2
+    elif options.command in ("wrap", "catalog"):
         try:
             adapter = Codex.discover()
         except FileNotFoundError:
@@ -564,7 +685,8 @@ def main(argv: list[str] | None = None) -> int:
     elif not 0 <= options.port <= 65535:
         root.error("Port must be between 0 and 65535.")
     try:
-        config = settings_for(token, subscription=bool(adapter and adapter.subscription))
+        if not is_claude:
+            config = settings_for(token, subscription=bool(adapter and adapter.subscription))
     except ValueError:
         if adapter and adapter.subscription:
             print(
@@ -622,9 +744,14 @@ def main(argv: list[str] | None = None) -> int:
                 **({"independent_task": True} if independent else {}),
                 **({"evidence": evidence} if evidence else {}),
                 **({"preferences": preferences} if preferences else {}),
+                **(
+                    {"diagnostics_file": options.diagnostics_file}
+                    if is_claude and options.diagnostics_file
+                    else {}
+                ),
             )
         )
-    except ProxyError as exc:
+    except (ProxyError, claude.ClaudeError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     except OSError:

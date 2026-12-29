@@ -20,11 +20,14 @@ from contextflux.core.engine import Engine, estimate
 from contextflux.core.schemas import RoutingMode
 from contextflux.core.tokenizer import HeuristicTokenizer, get_tokenizer
 from contextflux.core.tool_outputs import describe
+from contextflux.gateway import claude
 from contextflux.gateway.inference import allowed_tool, infer, invoke
 from contextflux.gateway.middleware import Controls, error
 from contextflux.gateway.requests import ChatRequest, CompressRequest, RetrieveRequest
+from contextflux.integrations import SESSION_HEADER
 from contextflux.integrations.catalog import CodexCatalog
-from contextflux.integrations.codex import SESSION_HEADER, SUBSCRIPTION_VERSION
+from contextflux.integrations.claude import MESSAGES_URL
+from contextflux.integrations.codex import SUBSCRIPTION_VERSION
 from contextflux.integrations.startup import PreSession, evaluate_start
 from contextflux.metrics.gateway import GatewayMetrics, ToolDiagnostics
 from contextflux.providers.anthropic import Anthropic, Messages
@@ -64,6 +67,7 @@ def create_app(
     *,
     transport: httpx.AsyncBaseTransport | None = None,
     responses_only: bool = False,
+    claude_only: bool = False,
     diagnostics: bool = False,
     independent_task: bool = False,
     pre_session: PreSession | None = None,
@@ -77,12 +81,30 @@ def create_app(
     observe: Callable[[GatewayMetrics], None] | None = None,
 ) -> FastAPI:
     config = settings or Settings()
-    if subscription and (
-        not responses_only
+    if claude_only and (
+        responses_only
         or set(config.gateway_keys) != {"session"}
         or config.openai_api_key
-        or config.anthropic_api_key
         or config.gemini_api_key
+        or subscription == bool(config.anthropic_api_key)
+        or config.anthropic_url != MESSAGES_URL
+        or config.routing_mode != RoutingMode.STRICT
+        or trial
+        or catalog_only
+        or independent_task
+        or pre_session
+    ):
+        raise ValueError("Claude requires a dedicated strict private listener")
+    if (
+        subscription
+        and not claude_only
+        and (
+            not responses_only
+            or set(config.gateway_keys) != {"session"}
+            or config.openai_api_key
+            or config.anthropic_api_key
+            or config.gemini_api_key
+        )
     ):
         raise ValueError("Subscription transport requires an isolated, keyless wrapper")
     registry = ModelRegistry(config.models)
@@ -96,7 +118,11 @@ def create_app(
         or catalog_only
     ):
         raise ValueError("Trials require strict private subscription passthrough")
-    catalog = CodexCatalog(registry) if subscription and (shadow or diagnostics or trial) else None
+    catalog = (
+        CodexCatalog(registry)
+        if subscription and not claude_only and (shadow or diagnostics or trial)
+        else None
+    )
     if catalog_only and (not shadow or not catalog):
         raise ValueError("Discovery requires an isolated subscription wrapper in shadow mode")
 
@@ -181,6 +207,13 @@ def create_app(
                 follow_redirects=False,
                 limits=httpx.Limits(max_connections=config.max_concurrency),
             ) as client:
+                if claude_only:
+                    app.state.claude_client = client
+                    from contextflux.gateway.claude_optimization import ClaudePrefixTracker
+
+                    app.state.claude_prefixes = ClaudePrefixTracker()
+                    yield
+                    return
                 policy = None
                 if config.tokenizer_policy == "conservative-estimate":
                     policy = ProxyPolicy(
@@ -225,7 +258,13 @@ def create_app(
 
     api = FastAPI(title="ContextFlux", openapi_url=None, lifespan=lifespan, redirect_slashes=False)
     api.state.codex_catalog = catalog
-    api.add_middleware(Controls, settings=config, observe=observe, subscription=subscription)
+    api.add_middleware(
+        Controls,
+        settings=config,
+        observe=observe,
+        subscription=subscription,
+        claude_only=claude_only,
+    )
 
     @api.exception_handler(RequestValidationError)
     async def invalid(request: Request, exc: RequestValidationError):
@@ -242,9 +281,15 @@ def create_app(
 
     @api.get("/ready")
     async def ready():
-        if not config.gateway_keys or not hasattr(api.state, "engine"):
+        if not config.gateway_keys or not hasattr(
+            api.state, "claude_client" if claude_only else "engine"
+        ):
             return error(503, "not_ready")
         return {"status": "ready"}
+
+    if claude_only:
+        claude.register(api, config)
+        return api
 
     async def stream_reply(request, provider, body, metadata, *, native: bool):
         metrics = request.state.metrics

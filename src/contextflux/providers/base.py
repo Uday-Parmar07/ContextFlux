@@ -3,12 +3,15 @@
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import httpx
 from pydantic import BaseModel, ConfigDict
 
 from contextflux.metrics.tokens import ProviderUsage
+
+if TYPE_CHECKING:
+    from contextflux.metrics.gateway import GatewayMetrics
 
 
 class GatewayError(Exception):
@@ -128,3 +131,34 @@ class HTTPProvider:
 
     async def stream(self, body: dict) -> httpx.Response:
         raise GatewayError(422, "stream_unsupported")
+
+
+_MEDIA_TYPES = {
+    "text/event-stream",
+    "application/json",
+    "application/problem+json",
+    "text/html",
+    "application/octet-stream",
+    "text/plain",
+}
+_ENCODINGS = {"identity", "gzip", "deflate", "br", "zstd"}
+
+
+def observe_headers(response: httpx.Response, metrics: "GatewayMetrics") -> None:
+    """Record only known tokens. Header parameters and unknown values may contain secrets."""
+    metrics.upstream_status = response.status_code
+    version = response.http_version
+    metrics.http_version = (
+        version if version in {"HTTP/1.0", "HTTP/1.1", "HTTP/2", "HTTP/3"} else "other"
+    )
+    types = response.headers.get_list("content-type")
+    media = types[0].partition(";")[0].strip().lower() if len(types) == 1 else ""
+    metrics.content_type = media if media in _MEDIA_TYPES else ("other" if types else "missing")
+    coding = response.headers.get("content-encoding")
+    if coding is None:
+        metrics.content_encoding = "missing"
+    elif "," in coding:
+        metrics.content_encoding = "stacked"
+    else:
+        coding = coding.strip().lower()
+        metrics.content_encoding = coding if coding in _ENCODINGS else "other"

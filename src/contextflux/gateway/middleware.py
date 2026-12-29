@@ -12,8 +12,9 @@ from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 
 from contextflux.core.config import Settings
-from contextflux.integrations.codex import SESSION_HEADER
+from contextflux.integrations import SESSION_HEADER
 from contextflux.metrics.gateway import GatewayMetrics, RequestSize
+from contextflux.providers.anthropic import ROUTES
 from contextflux.providers.base import GatewayError, decode
 from contextflux.retrieval.schemas import ContextScope
 
@@ -91,10 +92,17 @@ async def read_body(receive, headers: Headers, limit: int, metrics: GatewayMetri
     if size.declared_bytes is not None and size.received_bytes != size.declared_bytes:
         raise GatewayError(400, "invalid_length")
     try:
-        if not isinstance(decode(bytes(data)), dict):
-            raise ValueError
-    except (ValueError, RecursionError):
+        decoded = decode(bytes(data))
+    except (ValueError, UnicodeError, RecursionError):
+        metrics.validation_stage = "json_decode"
+        metrics.validation_category = "invalid_json"
+        metrics.fail_at("request_validation")
         raise GatewayError(400, "invalid_json") from None
+    if not isinstance(decoded, dict):
+        metrics.validation_stage = "json_root"
+        metrics.validation_category = "root_not_object"
+        metrics.fail_at("request_validation")
+        raise GatewayError(400, "invalid_json")
     return bytes(data)
 
 
@@ -134,13 +142,21 @@ async def run_until_disconnect(app, scope, receive, send, body: bytes, metrics: 
 
 
 class Controls:
-    def __init__(self, app, settings: Settings, observe, subscription: bool = False):
+    def __init__(
+        self,
+        app,
+        settings: Settings,
+        observe,
+        subscription: bool = False,
+        claude_only: bool = False,
+    ):
+        self.claude_only = claude_only
         self.app = app
         self.settings = settings
         self.observe = observe
         self.subscription = subscription
         self.session_id = secrets.token_hex(16)
-        self.attempts = {"/v1/responses": 0, "/v1/models": 0}
+        self.attempts = dict.fromkeys(("responses", "models", "messages", "count_tokens"), 0)
         self.slots = asyncio.Semaphore(settings.max_concurrency)
 
     async def __call__(self, scope, receive, send):
@@ -149,7 +165,12 @@ class Controls:
         metrics = GatewayMetrics(
             session_id=self.session_id, auth_mode="subscription" if self.subscription else "api-key"
         )
-        if (scope["method"], scope["path"]) in {("GET", "/v1/models"), ("POST", "/v1/responses")}:
+        if self.claude_only:
+            if scope["method"] == "HEAD" and scope["path"] == "/api/hello":
+                return await self.app(scope, receive, send)
+            metrics.operation = ROUTES.get((scope["method"], scope["path"]))
+            metrics.provider = "anthropic"
+        elif (scope["method"], scope["path"]) in {("GET", "/v1/models"), ("POST", "/v1/responses")}:
             path = scope["path"]
             metrics.operation = "responses" if path == "/v1/responses" else "models"
             metrics.provider = (
@@ -173,11 +194,21 @@ class Controls:
 
         try:
             headers = Headers(scope=scope)
-            state["identity"] = authenticate(headers, self.settings, subscription=self.subscription)
-            if metrics.operation in ("models", "responses"):
+            state["identity"] = authenticate(
+                headers, self.settings, subscription=self.subscription or self.claude_only
+            )
+            if self.claude_only:
+                if not metrics.operation or scope.get("raw_path") != scope["path"].encode():
+                    raise GatewayError(404, "invalid_route")
+                if scope["method"] == "GET" and (
+                    headers.getlist("content-length") not in ([], ["0"])
+                    or "transfer-encoding" in headers
+                ):
+                    raise GatewayError(400, "invalid_length")
+            if metrics.operation in self.attempts:
                 # Unauthenticated probes must not consume the first independent turn.
-                self.attempts[path] += 1
-                metrics.attempt = self.attempts[path]
+                self.attempts[metrics.operation] += 1
+                metrics.attempt = self.attempts[metrics.operation]
             if self.slots.locked():
                 raise GatewayError(429, "concurrency_limit")
             async with self.slots, asyncio.timeout(self.settings.timeout_seconds):
@@ -186,7 +217,7 @@ class Controls:
                     if scope["method"] == "POST"
                     else b""
                 )
-                if scope["method"] == "POST":
+                if scope["method"] == "POST" or self.claude_only:
                     await run_until_disconnect(self.app, scope, receive, track, body, metrics)
                 else:
                     await self.app(scope, receive, track)
@@ -241,7 +272,7 @@ class Controls:
             response = error(status, code)
             response.headers.update(state.get("codex_headers", {}))
             await response(scope, receive, send)
-        elif "upstream" in state:
+        elif "stream_error" in state:
             with suppress(OSError):
                 await send(
                     {

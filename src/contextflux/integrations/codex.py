@@ -1,6 +1,5 @@
 """Process-only Codex custom provider configuration. Never read Codex auth files."""
 
-import os
 import re
 import secrets
 import shutil
@@ -8,30 +7,16 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Literal
 
+from contextflux.integrations import SESSION_HEADER, child_environment
+
 SESSION = "CONTEXTFLUX_SESSION_TOKEN"
-SESSION_HEADER = "x-contextflux-session"
 SUBSCRIPTION_VERSION = "0.168.0"
 Login = Literal["subscription", "api-key", "logged out", "unknown"]
 
 
-def child_environment() -> dict[str, str]:
-    """Keep the operator's credentials on the upstream side of the proxy."""
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.upper().startswith(
-            ("CONTEXTFLUX_", "OPENAI_", "ANTHROPIC_", "GEMINI_", "HEADROOM_")
-        )
-        and key.upper()
-        not in {"CODEX_API_KEY", "GOOGLE_API_KEY", "CHATGPT_ACCESS_TOKEN", "GATEWAY_TOKEN"}
-    }
-    for key in ("NO_PROXY", "no_proxy"):
-        env[key] = ",".join(filter(None, [env.get(key), "127.0.0.1", "localhost"]))
-    return env
-
-
 @dataclass(frozen=True)
 class Codex:
+    wire_api = "responses"
     executable: str
     version: str
     no_daemon: bool

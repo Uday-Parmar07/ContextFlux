@@ -1,22 +1,22 @@
 # ContextFlux
 
-**Local context optimization for Codex and Python LLM applications.**
+**Local context optimization for Codex and Python applications, plus experimental Claude Code transport.**
 
 ContextFlux starts a private proxy for native Codex, looks for redundant
 formatting in structured tool results and forwards the request to the model
 you selected. It can also run as an authenticated HTTP gateway or as a Python
 library. Session statistics and experimental routing advice are optional.
 
-**0.1.0a1 · Unpublished alpha · MIT · Python 3.12+ · macOS and Linux targets**
+**0.1.0a2 · Alpha · MIT · Python 3.12+ · macOS and Linux targets**
 
 [Installation](#installation) · [Quick start](#quick-start) · [Measurements](#measurements) ·
 [Security](#security-and-privacy) · [Release checklist](docs/release.md)
 
 ## Installation
 
-Use a trusted source checkout while the alpha is unpublished. Install
-[native Codex](https://developers.openai.com/codex/cli/) separately if you
-plan to use the wrapper. ChatGPT subscription mode requires **Codex 0.168.0**
+Install [native Codex](https://developers.openai.com/codex/cli/) or
+[Claude Code](https://code.claude.com/docs/en/quickstart) separately if you
+plan to use a wrapper. ChatGPT subscription mode requires **Codex 0.168.0**
 with `--no-daemon`. The Python library and standalone HTTP gateway work without Codex.
 
 **pipx** isolates the CLI and its dependencies. From the repository root run
@@ -36,8 +36,7 @@ contextflux --help
 ```
 
 To install a locally built artifact, replace `.` with the path to
-`contextflux-0.1.0a1-py3-none-any.whl`. Verify the origin of any artifact.
-There is no authorized public index release yet.
+`contextflux-0.1.0a2-py3-none-any.whl`. Verify the origin of any artifact.
 
 ## Quick start
 
@@ -69,6 +68,42 @@ contextflux wrap codex --auth subscription -- --sandbox read-only
 For explicit API billing, provide `OPENAI_API_KEY` through your environment
 and use `contextflux wrap codex --auth api-key`. Never put a key on the
 command line. A failed subscription request never switches to API billing.
+
+### Claude Code
+
+Install [Claude Code](https://code.claude.com/docs/en/quickstart) separately.
+From a trusted directory, check for conflicting settings with the provider
+doctor. Claude passthrough is the default. The wrapper requires a native
+claude.ai login by default.
+
+```sh
+contextflux doctor --provider claude
+contextflux wrap claude
+contextflux wrap claude --auth subscription
+contextflux wrap claude --auth subscription -- --model sonnet
+```
+
+Use `claude auth login` if signed out. For explicit paid use, configure
+`ANTHROPIC_API_KEY` in the environment and run `contextflux wrap claude --auth api-key`.
+Append native arguments after `--`. Both modes preserve the original Messages
+body and model. Session stats and summaries are optional. Claude request
+optimization is disabled by default and model switching is disabled. Native
+Claude subscription authentication and HTTP/SSE inference have been verified
+by the developer. `--optimize` is experimental and has only synthetic offline
+compression evidence; its live behavior has not been verified. See
+[Claude Code setup, security and manual acceptance](docs/cli-claude.md).
+Use `--diagnostics-file PATH` to write sanitized Claude request diagnostics to
+private JSONL without sending them through the interactive terminal.
+
+To opt into the experimental, lossless whitespace minifier for eligible fresh
+JSON `tool_result` blocks, add `--optimize`. Keep passthrough for exact-output
+tasks. ContextFlux uses Claude Code's documented request-class and agent hint
+headers only to isolate observed conversation lineages; the hints do not
+authorize requests. Cache breakpoints, historical context, unknown continuation
+state and unsupported content cause abstention. Local byte reductions do not
+establish provider cache reuse or token, cost or subscription quota savings.
+Run the local synthetic benchmark with
+`python -m benchmarks.claude_compression`.
 
 ## Tokenizers and preferences
 
@@ -149,7 +184,8 @@ replayed for matching prefixes. Local stability cannot guarantee a cache hit.
 | --- | --- |
 | [Codex](docs/cli-codex.md) | Native Responses over HTTP/SSE, API key or pinned subscription transport. No WebSockets. |
 | [OpenAI-compatible gateway](docs/providers.md) | Native Responses and a Chat Completions subset with function calls and streaming |
-| Anthropic and Gemini | Native text-only, non-streaming subsets with API keys |
+| [Claude Code](docs/cli-claude.md) | Foreground native Messages and SSE with verified subscription transport. Passthrough by default; experimental JSON tool-result minification is opt-in and synthetic-tested. |
+| Standalone Anthropic and Gemini | Native text-only, non-streaming subsets with API keys |
 | [Python library](docs/library_examples.md) | Token accounting, compression, relevance scoring and scoped recovery |
 
 Run `contextflux proxy --port 8000` after configuring gateway keys and
@@ -195,6 +231,13 @@ nine-request session reported 257,581 actual provider input tokens, including
 218,174 cached tokens, with no eligible transformations. These samples do
 not establish billed savings, quota savings or general answer quality.
 
+**Claude Code measurements are separate.** The developer verified native
+subscription authentication and HTTP/SSE transport live in passthrough mode.
+In the synthetic local Claude benchmark, 15 of 50 requests were transformed
+and 61,040 HTTP-body bytes were removed. This does not establish live Claude
+token reduction, provider-cache reuse, answer quality, cost or subscription
+quota savings.
+
 **Reproducible offline fixtures.** One local macOS arm64 run used Python
 3.12.14 and Tiktoken 0.14.0. No real provider was contacted.
 
@@ -226,6 +269,8 @@ and forwards it only to fixed HTTPS endpoints on `chatgpt.com`. Subscription
 support relies on an internal protocol that can change. It is unavailable
 through the standalone gateway.
 
+The Claude wrapper uses its own listener and sends credentials only to
+`api.anthropic.com`. Local session headers stay out of upstream dispatch.
 Provider keys remain in the proxy during API mode. Never share raw traffic,
 native logs or private reports. ContextFlux statistics exclude prompt text,
 tool outputs, answers, reasoning and credentials. Optional SQLite recovery
@@ -238,7 +283,8 @@ before using sensitive data or deploying a gateway.
 | Symptom | Next check |
 | --- | --- |
 | CLI missing | Activate the virtual environment or check the pipx binary directory on PATH. |
-| Subscription unavailable | Check `codex login status`, version 0.168.0 and `--no-daemon` support. |
+| Claude settings conflict | Check `contextflux doctor --provider claude` in a trusted directory without a gateway override. |
+| Codex subscription unavailable | Check `codex login status`, version 0.168.0 and `--no-daemon` support. |
 | Missing tokenizer or no savings | Run `contextflux doctor`. Check the selected policy, cached vocabularies and summary skip reasons. |
 | Reconnects, 429 or 502 | Follow the [sanitized diagnostics guide](docs/cli-codex.md#diagnosing-subscription-http-and-sse). Respect account limits and provider cooldowns. |
 | No catalog or routing suggestion | Native discovery may be cached, inventory-only, incompatible or insufficiently measured. |

@@ -33,6 +33,8 @@ jobs:
           ruff check .
           ruff format --check .
           python -m pytest -q -rs
+          python -m benchmarks.claude_compression
+          python -m benchmarks.claude_lineages
       - name: Build wheel from sdist and inspect archives
         run: |
           python -m build
@@ -49,6 +51,7 @@ jobs:
           contextflux --version
           contextflux --help
           contextflux wrap codex --help
+          contextflux wrap claude --help
           contextflux config show
           contextflux stats --json
           contextflux evaluate --candidate example --tasks 1

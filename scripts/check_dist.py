@@ -81,6 +81,7 @@ def verify(directory: Path) -> None:
     source_files = {"src/" + name for name in runtime}
     allowed = source_files | {
         "README.md",
+        "CHANGELOG.md",
         "LICENSE",
         "MANIFEST.in",
         "pyproject.toml",

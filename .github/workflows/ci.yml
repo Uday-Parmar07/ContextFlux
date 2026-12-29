@@ -61,7 +61,7 @@ jobs:
           contextflux stats --json
           contextflux evaluate --help
           contextflux evaluate --candidate example --tasks 1
-          contextflux evaluate --optimization-pair --tasks 8 --tokenizer-policy conservative-estimate +            > "$RUNNER_TEMP/context-pairs.json"
+          contextflux evaluate --optimization-pair --tasks 8 --tokenizer-policy conservative-estimate > "$RUNNER_TEMP/context-pairs.json"
           python -m pip freeze --exclude contextflux > "$RUNNER_TEMP/runtime.txt"
       - name: Audit resolved runtime dependencies
         run: python -m pip_audit --strict --disable-pip --no-deps -r "$RUNNER_TEMP/runtime.txt"

@@ -1,6 +1,33 @@
 # Changelog
 
-## 0.1.0a2 — unreleased
+## 0.1.0a3
+
+- Added a paired Codex context benchmark with eight deterministic workloads,
+  offline execution by default and bounded, explicitly authorized subscription
+  execution. Fixture-exposure checks distinguish comparable opportunities
+  from filtered, missing, truncated and unknown results.
+- Added format-aware minification of complete JSON in verified native Codex
+  outputs, including whole-output JSON fences. Historical prefixes, native
+  execution metadata and provider-managed state are protected. Verified
+  retries and continuations can reproduce an accepted transformation.
+- Added sanitized diagnostics for native result representations, payload
+  sizes, JSON completeness, truncation, eligibility and abstention. Benchmark
+  reports separate these observations from transport and grading outcomes.
+- Added experimental, opt-in folding of consecutive, byte-identical
+  progress lines in verified direct Codex shell results. Recovery is exact
+  and local. Truncated output and unsupported Code Mode results pass through.
+- Verified the isolated Codex 0.168.0 log acceptance cases on macOS. The
+  mock-provider run removed 5,015 HTTP body bytes for the linker fixture and
+  6,384 for the test fixture. Exact expansion, diagnostic evidence and
+  original wire restoration passed. The native truncation control forwarded
+  unchanged.
+
+Native log verification used an isolated mock provider. Token deltas are
+local estimates. Authenticated Codex and Claude transport verification is
+separate. This release makes no provider-measured token savings, general
+model-quality, cache-hit, cost or subscription quota claims.
+
+## 0.1.0a2
 
 This alpha adds a native Claude Code foreground integration while preserving
 the Codex wrapper and existing gateway APIs.

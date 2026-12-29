@@ -28,11 +28,16 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e '.[dev,release]'
           python -m pip check
+      - name: Prepare verified public tokenizer vocabularies
+        run: contextflux prepare-tokenizers
       - name: Lint and run offline regression suite
         run: |
           ruff check .
           ruff format --check .
           python -m pytest -q -rs
+          python -m benchmarks.tokenizer_compatibility
+          python -m benchmarks.native_tool_outputs
+          python -m benchmarks.terminal_log_runs
           python -m benchmarks.claude_compression
           python -m benchmarks.claude_lineages
       - name: Build wheel from sdist and inspect archives
@@ -54,7 +59,9 @@ jobs:
           contextflux wrap claude --help
           contextflux config show
           contextflux stats --json
+          contextflux evaluate --help
           contextflux evaluate --candidate example --tasks 1
+          contextflux evaluate --optimization-pair --tasks 8 --tokenizer-policy conservative-estimate +            > "$RUNNER_TEMP/context-pairs.json"
           python -m pip freeze --exclude contextflux > "$RUNNER_TEMP/runtime.txt"
       - name: Audit resolved runtime dependencies
         run: python -m pip_audit --strict --disable-pip --no-deps -r "$RUNNER_TEMP/runtime.txt"

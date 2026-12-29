@@ -28,19 +28,36 @@ The gateway exposes `/v1/responses` alongside Chat Completions. The Responses
 adapter keeps the original request envelope and forwards bytes unchanged when
 optimization is not selected. It does not translate Responses items to Chat
 Completions. `core.tool_outputs` pairs native calls with results and
-recognizes [Codex output envelopes](native_tool_outputs.md). It exposes only
-validated JSON for whitespace reduction. Multimodal, reasoning, instruction,
+recognizes [Codex output envelopes](native_tool_outputs.md). The default
+optimizer minifies complete, validated JSON, including within whole-output JSON
+fences. The opt-in [terminal log path](terminal_log_runs.md) folds consecutive,
+byte-identical progress lines in verified direct shell results after checking
+exact local expansion. Code Mode logs, truncated output and failed shell
+results remain in passthrough. Multimodal, reasoning, instruction,
 function-call, unknown and stateful protocol structures remain intact.
 Streaming forwards typed SSE frames and ends on a Responses terminal event.
 The configured protocol is HTTP and SSE. WebSockets are disabled.
 
 The [tokenizer registry](tokenizer_compatibility.md) separates installed model
 evidence from operator assertions. In Responses only, an opt-in policy can
-gate JSON minification on two independent vocabulary counts and byte savings.
+gate eligible JSON and log candidates on two independent vocabulary counts and
+byte savings.
 `Engine.responses_wire` serializes local decisions per scope, checks the
 candidate and replaces only the chosen output string spans before dispatch.
-`cache.prefix_tracking` stores keyed digests and decisions in process memory.
-Only reported usage can establish observed cached input.
+`cache.prefix_tracking` stores bounded keyed digests and decisions in process
+memory. A verified retry or continuation can reproduce the accepted
+representation when the original input prefix and request envelope match in
+the same scope. Unverified history stays protected. Only reported usage can
+establish observed cached input.
+
+The [paired Codex benchmark](context_benchmark.md) observes ingress before
+optimization and compares fixture exposure in memory. It reports a savings
+delta only for completed pairs with comparable optimization opportunities.
+Bounded benchmark diagnostics carry allowlisted representation, envelope,
+size, completeness, truncation and decision fields through gateway metrics to
+the paired report. Raw result text and keyed digests stay out of reports and
+statistics. Scripted mock usage, estimates and provider usage have distinct
+provenance.
 
 Phase 1 also exposes [local Python APIs](tokenization.md). Callers pass a
 model ID and optionally a registry to `get_tokenizer`. Its local measurements
@@ -179,6 +196,16 @@ The [opt-in evidence policy](empirical_routing.md) validates one numerical
 snapshot offline. At the first eligible native request it attaches scoped
 experiments to a separate view of authenticated profiles. It can rank or
 reject already compatible candidates. It has no path to dispatch or access grants.
+
+The [paired context benchmark](context_benchmark.md) runs baseline passthrough
+and optimized requests through the same Responses gateway. Its synthetic
+workload module supplies fixed native-shaped request histories and temporary
+repository snapshots. Offline mode uses a mocked provider and explicitly
+synthetic usage. Live mode is an explicitly authorized, globally bounded
+subscription trial using the existing native Codex executor. Both modes reuse
+gateway metrics; no benchmark-only compressor or provider accounting path is
+introduced. Correctness from the offline oracle is a harness check, not model
+quality evidence, and local prefix stability is not a provider cache-hit claim.
 
 | Mode | Behavior |
 | --- | --- |

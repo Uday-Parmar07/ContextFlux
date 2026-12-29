@@ -155,6 +155,27 @@ def test_cli_preserves_native_arguments(monkeypatch):
     assert cli.main(["wrap", "codex", "--", *native]) == 29
 
 
+def test_experimental_log_runs_opt_in_is_scoped_to_codex(monkeypatch):
+    import contextflux.proxy as proxy
+
+    monkeypatch.setenv("OPENAI_API_KEY", secrets.token_hex(32))
+    activated = []
+
+    async def run(config, **kwargs):
+        activated.append(config.responses_log_runs)
+        assert config.routing_mode == "strict"
+        return 0
+
+    monkeypatch.setattr(proxy, "supervise", run)
+    assert cli.main(["wrap", "codex"]) == 0
+    assert cli.main(["wrap", "codex", "--experimental-log-runs"]) == 0
+    assert activated == [False, True]
+    for args in (["claude"], ["codex", "--passthrough"]):
+        with pytest.raises(SystemExit) as error:
+            cli.main(["wrap", *args, "--experimental-log-runs"])
+        assert error.value.code == 2
+
+
 def test_custom_provider_key_stays_on_explicit_endpoint():
     from contextflux.core.config import Settings
 

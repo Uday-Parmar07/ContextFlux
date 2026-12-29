@@ -6,9 +6,9 @@ generateContent. Phase 8 packages the CLI and adds the isolated
 [Codex Responses integration](cli-codex.md). Lossless-only stays the default.
 Code and plain text compression remain deferred.
 
-The [0.1.0a1 release checklist](release.md) records the original alpha
-preparation, package provenance and CI checks. This milestone does not
-activate effective routing, WebSockets or the dashboard.
+The [0.1.0a3 release checklist](release.md) tracks the frozen alpha scope and
+acceptance evidence. Actual model switching, WebSockets and the dashboard
+remain deferred.
 
 | Phase | Scope | Evidence needed to finish |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ activate effective routing, WebSockets or the dashboard.
 | 8 · CLI and Codex integration | Installable console commands, a native Responses API proxy and isolated Codex provider setup | Help/version/doctor, argument fidelity, subprocess lifecycle, packaging and controlled mock inference |
 | 8a · [Session analytics](session_analytics.md) | Wrapper totals, optional local SQLite history and paired mock workloads | Terminal usage, retry and failure accounting, privacy, concurrent saves and structural preservation |
 | 8b · [Tokenizer compatibility](tokenizer_compatibility.md) | Verified mappings, opt-in proxy estimates and stable Responses prefixes | Offline policy comparisons, rejection tests, multi-turn prefix checks and separate provider coverage |
-| 8c · [Native Codex outputs](native_tool_outputs.md) | Format-aware JSON eligibility and opt-in diagnostics | Source-based fixtures, metadata fidelity, safe rejection, proxy estimates and optional live check |
+| 8c · [Native Codex outputs](native_tool_outputs.md) | Whole-document JSON minification in verified tool envelopes, sanitized diagnostics and scoped prefix replay | 0.1.0a3 includes source-based fixtures, wire preservation checks, and labeled proxy estimates. Provider-measured compression savings remain open. |
 | 8d · [Claude Code integration](cli-claude.md) | Foreground native login or explicit key, private Messages HTTP/SSE and cache usage accounting | Included in 0.1.0a2. Passthrough remains the default. Experimental fresh tool-result JSON minification is opt-in and synthetic-tested; cache and answer behavior still need authorized live A/B validation. |
 | 9a · [Shadow routing](shadow_routing.md) | Local complexity classification, catalog filters, advisory tiers and abstention statistics | Labelled offline evaluation, privacy, session protection and unchanged dispatch |
 | 9b · [Pre-session evaluation](shadow_routing.md#pre-session-evaluation) | Independent CLI intent classification and first-request compatibility checks | Synthetic native initialization, authenticated catalog isolation, explicit safety vetoes and pinned dispatch |
@@ -32,7 +32,9 @@ activate effective routing, WebSockets or the dashboard.
 | 9e · [Empirical shadow policy](empirical_routing.md) | Opt-in comparison snapshots and objective-specific evidence checks | Paired trial validation, protected abstentions, coverage and unchanged dispatch |
 | 9f · Effective routing and quality (deferred) | Evaluate quality, model costs, balanced and economy modes, validation and bounded escalation | Separate authorization, held-out comparisons and rollback controls before any switching |
 | 10 · Caching and observability | Scoped compression cache, prefix tracking, optional Redis and PostgreSQL, latency and cost records | Verify invalidation, isolation, provider-reported hits and aggregate accounting across retries |
-| 11 · Evaluation and dashboard | Reproducible end-to-end experiments and a future Next.js dashboard | Publish measured comparisons with provenance and verify displays against the underlying metrics |
+| 11a · [Paired Codex context benchmark](context_benchmark.md) | Fixed native-shaped workloads, offline pairs, bounded opt-in subscription trials, sanitized structural diagnostics and fixture-exposure validation | 0.1.0a3 reports comparable optimization opportunities separately from task completion and optimizer abstention. |
+| 11b · Dashboard (deferred) | Future presentation of validated local measurements | Separate product scope, privacy review and report parity before implementation |
+| 11c · [Native terminal log runs](terminal_log_runs.md) | Experimental, opt-in folding in verified direct shell results with exact local expansion | All three isolated Codex 0.168.0 macOS mock-provider cases passed. Code Mode logs and truncated results pass through. Authenticated impact remains unmeasured. |
 
 ## Experiment discipline
 

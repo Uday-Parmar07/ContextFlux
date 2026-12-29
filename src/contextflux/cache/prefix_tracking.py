@@ -15,7 +15,7 @@ class PrefixTracker:
     def __init__(self, capacity: int = 8192):
         self._salt = secrets.token_bytes(32)
         self._locks = [asyncio.Lock() for _ in range(32)]
-        self._decisions: dict[bytes, bool] = {}
+        self._decisions: dict[bytes, bytes | None] = {}
         self.capacity = capacity
 
     def digest(self, *values: object) -> bytes:
@@ -25,35 +25,57 @@ class PrefixTracker:
     def lock(self, scope: bytes) -> asyncio.Lock:
         return self._locks[scope[0] % len(self._locks)]
 
+    def _result_key(self, scope: bytes, item: dict) -> bytes | None:
+        call_id = item.get("call_id")
+        if isinstance(call_id, str) and call_id:
+            return self.digest(scope.hex(), call_id)
+        return None
+
     def protect(self, scope: bytes, items: list[dict]) -> None:
         """A stateful request can later be replayed as explicit history."""
         for item in items:
             if len(self._decisions) >= self.capacity:
                 break
-            if item.get("type") in OUTPUTS:
-                self._decisions.setdefault(self.digest(scope.hex(), item), False)
+            if item.get("type") in OUTPUTS and (key := self._result_key(scope, item)):
+                self._decisions.setdefault(key, None)
 
-    def plan(self, scope: bytes, items: list[dict], indices: list[int]):
+    def plan(self, scope: bytes, items: list[dict], indices: list[int], envelope: dict):
         """Only first-seen trailing results are fresh. Reproduce prior choices on retries."""
         boundary = len(items)
         while boundary and items[boundary - 1].get("type") in (*CALLS, *OUTPUTS):
             boundary -= 1
         fresh, replay = {}, []
-        for i in indices:
-            key = self.digest(scope.hex(), items[i])
+        if not indices:
+            return fresh, replay, False
+        prefix = hashlib.blake2b(key=self._salt, digest_size=24)
+        prefix.update(self.digest(envelope))
+        outputs = set(indices)
+        changed = False
+        for i, item in enumerate(items):
+            if i > indices[-1]:
+                break
+            prefix.update(self.digest(item))
+            if i not in outputs or not (key := self._result_key(scope, item)):
+                continue
             if key in self._decisions:
-                if self._decisions[key]:
+                known = self._decisions[key]
+                if known == prefix.digest():
                     replay.append(i)
+                elif known is not None:
+                    changed = True
             elif len(self._decisions) < self.capacity:
                 # Reserve without eviction. Cancellation or rejection leaves a protected item.
-                self._decisions[key] = False
+                self._decisions[key] = None
                 if i >= boundary:
-                    fresh[i] = key
-        return fresh, replay
+                    fresh[i] = (key, prefix.digest())
+        return fresh, replay, changed
 
-    def remember(self, fresh: dict[int, bytes], before: list[dict], after: list[dict]) -> None:
-        for index, key in fresh.items():
-            self._decisions[key] = before[index] != after[index]
+    def remember(
+        self, fresh: dict[int, tuple[bytes, bytes]], before: list[dict], after: list[dict]
+    ) -> None:
+        for index, (key, prefix) in fresh.items():
+            if before[index] != after[index]:
+                self._decisions[key] = prefix
 
 
 def _values(text: str, offset: int):
@@ -100,7 +122,9 @@ def _preserve_escapes(encoded: str, before: str, after: str) -> str:
     return "".join(pieces)
 
 
-def splice_outputs(raw: bytes, original: dict, candidate: dict) -> bytes:
+def splice_outputs(
+    raw: bytes, original: dict, candidate: dict, log_runs: set[int] | None = None
+) -> bytes:
     """Rewrite only selected string spans. Preserve even the outer JSON wire formatting."""
     text = raw.decode()
     start = next(i for k, i, _ in _values(text, len(text) - len(text.lstrip())) if k == "input")
@@ -119,7 +143,15 @@ def splice_outputs(raw: bytes, original: dict, candidate: dict) -> bytes:
             left, right = next((a, b) for k, a, b in _values(text, second) if k == "text")
             replacement = replacement[1]["text"]
             before = before[1]["text"]
-        pieces.extend((text[cursor:left], _preserve_escapes(text[left:right], before, replacement)))
+        if log_runs and i in log_runs:
+            # A trusted log candidate adds syntax. Restrict that replacement to a
+            # canonical original string so unchanged metadata keeps every wire byte.
+            if text[left:right] != json.dumps(before, ensure_ascii=False):
+                raise ValueError("Noncanonical terminal result")
+            encoded = json.dumps(replacement, ensure_ascii=False)
+        else:
+            encoded = _preserve_escapes(text[left:right], before, replacement)
+        pieces.extend((text[cursor:left], encoded))
         cursor = right
     pieces.append(text[cursor:])
     result = "".join(pieces).encode()

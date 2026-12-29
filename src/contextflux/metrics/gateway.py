@@ -18,10 +18,23 @@ from contextflux.routing.registry import ModelMetadata
 class ToolDiagnostics(BaseModel):
     """Transient, opt-in diagnostics. Labels come from the local parser only."""
 
+    detection_performed: bool = False
+    analysis_stage: Literal["not_run", "structural_probe", "optimizer"] = "not_run"
+    json_candidate_count: int | None = None
+    structural_probe_ms: float = 0
+    received_tool_text_bytes: int = 0
+    measured_tool_results: int = 0
     items: Counter[str] = Field(default_factory=Counter)
     representations: Counter[str] = Field(default_factory=Counter)
+    block_types: Counter[str] = Field(default_factory=Counter)
+    envelope_headers: Counter[str] = Field(default_factory=Counter)
     formats: Counter[str] = Field(default_factory=Counter)
     sizes: Counter[str] = Field(default_factory=Counter)
+    payload_shapes: Counter[str] = Field(default_factory=Counter)
+    payload_sizes: Counter[str] = Field(default_factory=Counter)
+    candidate_sizes: Counter[str] = Field(default_factory=Counter)
+    payload_completeness: Counter[str] = Field(default_factory=Counter)
+    truncation: Counter[str] = Field(default_factory=Counter)
     decisions: Counter[str] = Field(default_factory=Counter)
     rejected: Counter[str] = Field(default_factory=Counter)
     thresholds: Counter[str] = Field(default_factory=Counter)

@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     openai_url: str = CHAT_URL
     openai_responses_url: str = RESPONSES_URL
     responses_optimize: bool = True
+    responses_log_runs: bool = False
     tokenizer_policy: Literal["strict", "conservative-estimate"] = "strict"
     proxy_min_savings_tokens: int = Field(default=32, ge=2, le=1000000)
     proxy_min_savings_bytes: int = Field(default=128, ge=1, le=4194304)

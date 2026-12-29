@@ -1,6 +1,6 @@
 # Claude Code foreground transport and experimental optimization
 
-ContextFlux 0.1.0a2 includes a foreground Claude Code wrapper. Native
+ContextFlux 0.1.0a3 includes a foreground Claude Code wrapper. Native
 subscription transport has been verified live by the developer. The
 `--optimize` path remains experimental and has synthetic benchmark evidence
 only; do not infer live compression compatibility from those tests.

@@ -13,7 +13,7 @@ from starlette.responses import JSONResponse
 
 from contextflux.core.config import Settings
 from contextflux.integrations import SESSION_HEADER
-from contextflux.metrics.gateway import GatewayMetrics, RequestSize
+from contextflux.metrics.gateway import GatewayMetrics, RequestSize, ToolDiagnostics
 from contextflux.providers.anthropic import ROUTES
 from contextflux.providers.base import GatewayError, decode
 from contextflux.retrieval.schemas import ContextScope
@@ -149,12 +149,14 @@ class Controls:
         observe,
         subscription: bool = False,
         claude_only: bool = False,
+        tool_diagnostics: bool = False,
     ):
         self.claude_only = claude_only
         self.app = app
         self.settings = settings
         self.observe = observe
         self.subscription = subscription
+        self.tool_diagnostics = tool_diagnostics
         self.session_id = secrets.token_hex(16)
         self.attempts = dict.fromkeys(("responses", "models", "messages", "count_tokens"), 0)
         self.slots = asyncio.Semaphore(settings.max_concurrency)
@@ -209,6 +211,8 @@ class Controls:
                 # Unauthenticated probes must not consume the first independent turn.
                 self.attempts[metrics.operation] += 1
                 metrics.attempt = self.attempts[metrics.operation]
+            if self.tool_diagnostics and metrics.operation == "responses":
+                metrics.tool_diagnostics = ToolDiagnostics()
             if self.slots.locked():
                 raise GatewayError(429, "concurrency_limit")
             async with self.slots, asyncio.timeout(self.settings.timeout_seconds):

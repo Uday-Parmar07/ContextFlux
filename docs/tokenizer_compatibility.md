@@ -85,7 +85,7 @@ compression. Diagnostic subscription passthrough bypasses optimization.
   exception does not apply to Chat Completions, CCR, RAG or standalone
   compression endpoints.
 
-Only matched [native output formats](native_tool_outputs.md) carrying complete
+By default only matched [native output formats](native_tool_outputs.md) carrying complete
 JSON objects or arrays can change. The [lossless codec](json_compression.md) verifies typed
 values, order, numeric spellings and string content before removing whitespace.
 The proxy path also rejects duplicate keys, reserved envelopes, outputs over
@@ -93,6 +93,11 @@ The proxy path also rejects duplicate keys, reserved envelopes, outputs over
 obvious path or source fields and ambiguous call IDs remain protected.
 The request is limited to 512 input items and 64 candidates. The proxy never
 samples rows, factors schemas, generates summaries or adds references.
+
+The separate [experimental terminal log opt-in](terminal_log_runs.md) also
+uses these acceptance gates. Only verified direct shell progress logs with
+exact local expansion qualify. Unsupported, truncated and formatting-sensitive
+content stays unchanged.
 
 Each fresh proxy candidate must pass the gates below both on its own and as
 part of the final canonical JSON request. For token savings A and B, require

@@ -19,7 +19,7 @@ from contextflux.core.config import Settings
 from contextflux.core.engine import Engine, estimate
 from contextflux.core.schemas import RoutingMode
 from contextflux.core.tokenizer import HeuristicTokenizer, get_tokenizer
-from contextflux.core.tool_outputs import describe
+from contextflux.core.tool_outputs import INTEGRITY_HEADERS, describe, probe_tool_outputs
 from contextflux.gateway import claude
 from contextflux.gateway.inference import allowed_tool, infer, invoke
 from contextflux.gateway.middleware import Controls, error
@@ -29,7 +29,7 @@ from contextflux.integrations.catalog import CodexCatalog
 from contextflux.integrations.claude import MESSAGES_URL
 from contextflux.integrations.codex import SUBSCRIPTION_VERSION
 from contextflux.integrations.startup import PreSession, evaluate_start
-from contextflux.metrics.gateway import GatewayMetrics, ToolDiagnostics
+from contextflux.metrics.gateway import GatewayMetrics
 from contextflux.providers.anthropic import Anthropic, Messages
 from contextflux.providers.base import GatewayError, encode
 from contextflux.providers.codex import CodexLimit, CodexSubscription, native_headers
@@ -109,15 +109,16 @@ def create_app(
         raise ValueError("Subscription transport requires an isolated, keyless wrapper")
     registry = ModelRegistry(config.models)
     shadow = config.routing_mode == RoutingMode.SHADOW
+    terminal_logs = responses_only and config.responses_log_runs
     if pre_session and pre_session.evidence and not (subscription and independent_task and shadow):
         raise ValueError("Comparison evidence requires independent subscription shadow mode")
     if trial and (
         not subscription
         or config.routing_mode != RoutingMode.STRICT
-        or config.responses_optimize
+        or (config.responses_optimize and not getattr(trial, "optimization_enabled", False))
         or catalog_only
     ):
-        raise ValueError("Trials require strict private subscription passthrough")
+        raise ValueError("Trials require strict private subscription transport")
     catalog = (
         CodexCatalog(registry)
         if subscription and not claude_only and (shadow or diagnostics or trial)
@@ -221,7 +222,13 @@ def create_app(
                         config.proxy_min_savings_bytes,
                         config.proxy_max_disagreement,
                     )
-                app.state.engine = Engine(registry, backend, resolve, proxy_policy=policy)
+                app.state.engine = Engine(
+                    registry,
+                    backend,
+                    resolve,
+                    proxy_policy=policy,
+                    terminal_logs=terminal_logs,
+                )
                 if subscription:
                     app.state.codex_client = client
                 app.state.recovery = RecoveryEngine(backend)
@@ -264,11 +271,16 @@ def create_app(
         observe=observe,
         subscription=subscription,
         claude_only=claude_only,
+        tool_diagnostics=diagnostics,
     )
 
     @api.exception_handler(RequestValidationError)
     async def invalid(request: Request, exc: RequestValidationError):
-        request.state.metrics.error = "invalid_request"
+        metrics = request.state.metrics
+        metrics.error = "invalid_request"
+        if metrics.operation == "responses":
+            metrics.validation_stage = "responses_schema"
+            metrics.validation_category = "invalid_request"
         return error(422, "invalid_request")
 
     @api.exception_handler(HTTPException)
@@ -410,6 +422,10 @@ def create_app(
         metrics = request.state.metrics
         metrics.requested_model = data.model
         metrics.stream_requested = data.stream
+        body = await request.json()
+        raw = await request.body()
+        if metrics.tool_diagnostics is not None:
+            describe(body.get("input"), metrics.tool_diagnostics)
         metadata = registry.get(data.model)
         if responses_only and not config.models:
             # A private single-user session follows the model selected by the native client.
@@ -418,11 +434,6 @@ def create_app(
             raise GatewayError(404, "unknown_model")
         if not subscription and not hasattr(api.state, "responses"):
             raise GatewayError(503, "provider_unavailable")
-        body = await request.json()
-        raw = await request.body()
-        if diagnostics:
-            metrics.tool_diagnostics = ToolDiagnostics()
-            describe(body.get("input"), metrics.tool_diagnostics)
         metrics.original_bytes = metrics.optimized_bytes = len(raw)
         optimize = config.responses_optimize
         if subscription:
@@ -438,23 +449,31 @@ def create_app(
             if not optimize:
                 metrics.reasons.append("disabled")
                 metrics.skip_reason = "optimization_disabled"
+                if metrics.tool_diagnostics is not None:
+                    await asyncio.to_thread(
+                        probe_tool_outputs, body.get("input"), metrics.tool_diagnostics
+                    )
                 evaluate(request, body, account=provider.headers["chatgpt-account-id"])
                 return await stream_reply(
                     request, replace(provider, original=raw), body, metadata, native=True
                 )
-            if (
-                request.headers.get("x-openai-subagent") == "compact"
-                or "context_management" in body
-                or isinstance(data.input, list)
-                and any(
-                    item.get("type") in ("compaction", "context_compaction") for item in data.input
-                )
-            ):
-                optimize = False
-                metrics.skip_reason = "protected_content"
-                metrics.optimization_eligible = False
         else:
             provider = api.state.responses
+        if (subscription or terminal_logs) and (
+            request.headers.get("x-openai-subagent") == "compact"
+            or "context_management" in body
+            or isinstance(data.input, list)
+            and any(item.get("type") in ("compaction", "context_compaction") for item in data.input)
+        ):
+            optimize = False
+            metrics.skip_reason = "protected_content"
+            metrics.optimization_eligible = False
+        if optimize and any(header in request.headers for header in INTEGRITY_HEADERS):
+            optimize = False
+            metrics.skip_reason = "integrity_protected"
+            metrics.optimization_eligible = False
+            if metrics.tool_diagnostics:
+                metrics.tool_diagnostics.rejected["integrity_protected"] += 1
         # Request identifiers partition decisions only. They never authorize access.
         thread = request.headers.get("x-conversation-id") or request.headers.get("thread-id")
         wire = await api.state.engine.responses_wire(
@@ -466,6 +485,11 @@ def create_app(
             thread=thread
             or ("wrapper" if responses_only else request.state.identity.conversation_id),
         )
+        if (
+            metrics.tool_diagnostics is not None
+            and metrics.tool_diagnostics.analysis_stage == "not_run"
+        ):
+            await asyncio.to_thread(probe_tool_outputs, body.get("input"), metrics.tool_diagnostics)
         evaluate(
             request, body, account=provider.headers["chatgpt-account-id"] if subscription else None
         )
